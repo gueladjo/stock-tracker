@@ -7,12 +7,15 @@ import {
   type ChartPoint,
   type ChartRange,
   type ChartSeries,
+  type Quote,
   type TimezoneMode,
   type TradingSession,
 } from '@/domain/types';
 
 interface PriceChartProps {
   series: ChartSeries;
+  expectedSymbol: string;
+  referenceQuote?: Quote;
   assetClass: AssetClass;
   activeRange: ChartRange;
   showExtendedBands: boolean;
@@ -95,6 +98,8 @@ function buildSegments(
 
 export function PriceChart({
   series,
+  expectedSymbol,
+  referenceQuote,
   assetClass,
   activeRange,
   showExtendedBands,
@@ -106,14 +111,68 @@ export function PriceChart({
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
+  const isStaleSeries = series.symbol !== expectedSymbol || series.range !== activeRange;
   const isEquityLike = assetClass === 'equity' || assetClass === 'etf';
   const showSessionView = activeRange === '1D' && isEquityLike;
 
+  // Align 1D chart reference close and final live tick with the active quote when both come from
+  // the same source so headline percentage, stats, and 1D chart direction never disagree.
+  const alignedQuote =
+    !isStaleSeries &&
+    referenceQuote &&
+    referenceQuote.symbol === series.symbol &&
+    referenceQuote.source === series.source
+      ? referenceQuote
+      : undefined;
+
+  const effectivePrevClose =
+    activeRange === '1D' &&
+    alignedQuote &&
+    Number.isFinite(alignedQuote.previousClose) &&
+    alignedQuote.previousClose > 0
+      ? alignedQuote.previousClose
+      : series.previousClose;
+
+  const refLabelPrefix = series.source === 'kraken' ? 'UTC open' : 'Prev close';
+
+  const alignedPoints = useMemo(() => {
+    if (isStaleSeries) return [];
+    const base = series.points;
+    if (activeRange !== '1D' || !alignedQuote || base.length === 0) return base;
+
+    const last = base[base.length - 1]!;
+    if (
+      alignedQuote.livePrice > 0 &&
+      alignedQuote.liveTimestamp >= last.timestamp &&
+      alignedQuote.livePrice !== last.price
+    ) {
+      if (alignedQuote.liveTimestamp === last.timestamp) {
+        return [...base.slice(0, -1), { ...last, price: alignedQuote.livePrice }];
+      }
+      return [
+        ...base,
+        {
+          timestamp: alignedQuote.liveTimestamp,
+          price: alignedQuote.livePrice,
+          session: alignedQuote.activeSession === 'closed' ? last.session : alignedQuote.activeSession,
+        },
+      ];
+    }
+    return base;
+  }, [isStaleSeries, series.points, activeRange, alignedQuote]);
+
+  const regularUnavailable =
+    showSessionView &&
+    !showExtendedBands &&
+    !isStaleSeries &&
+    alignedPoints.filter((p) => p.session === 'regular').length < 2;
+
   const visiblePoints = useMemo(() => {
-    if (!showSessionView || showExtendedBands) return series.points;
-    const regularOnly = series.points.filter((p) => p.session === 'regular');
-    return regularOnly.length >= 2 ? regularOnly : series.points;
-  }, [series.points, showSessionView, showExtendedBands]);
+    if (isStaleSeries) return [];
+    if (!showSessionView || showExtendedBands) return alignedPoints;
+    const regularOnly = alignedPoints.filter((p) => p.session === 'regular');
+    return regularOnly.length >= 2 ? regularOnly : [];
+  }, [isStaleSeries, alignedPoints, showSessionView, showExtendedBands]);
 
   const geometry = useMemo(() => {
     if (visiblePoints.length === 0) {
@@ -130,9 +189,9 @@ export function PriceChart({
       if (pt.price < minPrice) minPrice = pt.price;
       if (pt.price > maxPrice) maxPrice = pt.price;
     }
-    if (activeRange === '1D' && Number.isFinite(series.previousClose) && series.previousClose > 0) {
-      minPrice = Math.min(minPrice, series.previousClose);
-      maxPrice = Math.max(maxPrice, series.previousClose);
+    if (activeRange === '1D' && Number.isFinite(effectivePrevClose) && effectivePrevClose > 0) {
+      minPrice = Math.min(minPrice, effectivePrevClose);
+      maxPrice = Math.max(maxPrice, effectivePrevClose);
     }
 
     const rawSpan = Math.max(maxPrice - minPrice, maxPrice * 0.004, 0.01);
@@ -172,8 +231,8 @@ export function PriceChart({
     }
 
     const prevCloseY =
-      activeRange === '1D' && Number.isFinite(series.previousClose) && series.previousClose > 0
-        ? toY(series.previousClose)
+      activeRange === '1D' && Number.isFinite(effectivePrevClose) && effectivePrevClose > 0
+        ? toY(effectivePrevClose)
         : null;
 
     const segments = buildSegments(plotted, activeRange, isEquityLike, PAD_TOP + PLOT_H);
@@ -190,7 +249,7 @@ export function PriceChart({
             .filter((b) => b.width > 2)
         : [];
 
-    const firstPrice = activeRange === '1D' ? series.previousClose : visiblePoints[0]!.price;
+    const firstPrice = activeRange === '1D' ? effectivePrevClose : visiblePoints[0]!.price;
     const lastPrice = visiblePoints[visiblePoints.length - 1]!.price;
     const isPositive = lastPrice >= firstPrice;
 
@@ -208,7 +267,7 @@ export function PriceChart({
   }, [
     visiblePoints,
     activeRange,
-    series.previousClose,
+    effectivePrevClose,
     series.sessionBands,
     isEquityLike,
     showSessionView,
@@ -225,7 +284,6 @@ export function PriceChart({
     const rect = svg.getBoundingClientRect();
     if (rect.width <= 0) return;
     const svgX = ((clientX - rect.left) / rect.width) * SVG_W;
-    // Binary search nearest plotted point by x coordinate
     let lo = 0;
     let hi = geometry.plotted.length - 1;
     while (lo < hi) {
@@ -243,14 +301,14 @@ export function PriceChart({
   };
 
   const trendColor = geometry?.isPositive ? 'var(--color-up)' : 'var(--color-down)';
-  const gradId = `area-grad-${series.symbol.replace(/[^a-zA-Z0-9]/g, '')}-${activeRange}`;
-  const ovnGradId = `ovn-grad-${series.symbol.replace(/[^a-zA-Z0-9]/g, '')}-${activeRange}`;
+  const gradId = `area-grad-${expectedSymbol.replace(/[^a-zA-Z0-9]/g, '')}-${activeRange}`;
+  const ovnGradId = `ovn-grad-${expectedSymbol.replace(/[^a-zA-Z0-9]/g, '')}-${activeRange}`;
 
   const inspectedDelta =
-    inspected && series.previousClose > 0
+    inspected && effectivePrevClose > 0
       ? {
-          change: inspected.point.price - series.previousClose,
-          pct: ((inspected.point.price - series.previousClose) / series.previousClose) * 100,
+          change: inspected.point.price - effectivePrevClose,
+          pct: ((inspected.point.price - effectivePrevClose) / effectivePrevClose) * 100,
         }
       : null;
 
@@ -311,8 +369,8 @@ export function PriceChart({
         </div>
       )}
 
-      <div className={`chart-frame ${loading ? 'chart-frame--loading' : ''}`}>
-        {inspected && (
+      <div className={`chart-frame ${loading && !isStaleSeries ? 'chart-frame--loading' : ''}`}>
+        {inspected && !isStaleSeries && (
           <div
             className="chart-tooltip"
             style={{
@@ -336,7 +394,18 @@ export function PriceChart({
           </div>
         )}
 
-        {geometry ? (
+        {isStaleSeries ? (
+          <div className="chart-loading" role="status" aria-busy="true" data-testid="chart-loading">
+            Loading {expectedSymbol} {activeRange} chart…
+          </div>
+        ) : regularUnavailable ? (
+          <div className="chart-empty" data-testid="chart-regular-empty">
+            <p>No regular-session points are available in this 1D feed yet.</p>
+            <button type="button" className="secondary-btn" onClick={() => onToggleExtendedBands(true)}>
+              Show 24h Sessions
+            </button>
+          </div>
+        ) : geometry ? (
           <svg
             ref={svgRef}
             className="chart-svg"
@@ -400,7 +469,7 @@ export function PriceChart({
               </g>
             ))}
 
-            {/* Dotted previous close reference line */}
+            {/* Dotted reference close line */}
             {geometry.prevCloseY !== null && (
               <g>
                 <line
@@ -416,7 +485,7 @@ export function PriceChart({
                   textAnchor="end"
                   className="chart-prev-close-label"
                 >
-                  Prev close {formatPrice(series.previousClose, assetClass)}
+                  {refLabelPrefix} {formatPrice(effectivePrevClose, assetClass)}
                 </text>
               </g>
             )}

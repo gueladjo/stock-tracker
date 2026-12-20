@@ -20,6 +20,41 @@ export interface StorageLike {
   removeItem(key: string): void;
 }
 
+export interface BrowserStorageHandle {
+  storage: StorageLike;
+  persistent: boolean;
+}
+
+export function createMemoryStorage(): StorageLike {
+  const map = new Map<string, string>();
+  return {
+    getItem: (key) => map.get(key) ?? null,
+    setItem: (key, value) => {
+      map.set(key, value);
+    },
+    removeItem: (key) => {
+      map.delete(key);
+    },
+  };
+}
+
+/**
+ * Safely obtain browser localStorage, falling back to an in-memory session store if access is
+ * denied (e.g., SecurityError in restricted iframes or strict privacy modes).
+ */
+export function createSafeBrowserStorage(win: { localStorage?: Storage } = window): BrowserStorageHandle {
+  try {
+    const ls = win.localStorage;
+    if (!ls) return { storage: createMemoryStorage(), persistent: false };
+    const probeKey = 'stock-tracker:__probe__';
+    ls.setItem(probeKey, '1');
+    ls.removeItem(probeKey);
+    return { storage: ls, persistent: true };
+  } catch {
+    return { storage: createMemoryStorage(), persistent: false };
+  }
+}
+
 const VALID_DATA_MODES: readonly DataMode[] = ['worker', 'browser-direct', 'demo'];
 const VALID_THEMES: readonly ThemeMode[] = ['light', 'dark', 'system'];
 const VALID_TZ_MODES: readonly TimezoneMode[] = ['et', 'local'];
@@ -174,7 +209,12 @@ function normalizeCachedQuotes(input: unknown): Record<string, Quote> {
 }
 
 export function loadState(storage: StorageLike, buildWorkerUrl = ''): PersistedState {
-  const raw = storage.getItem(STORAGE_KEY);
+  let raw: string | null = null;
+  try {
+    raw = storage.getItem(STORAGE_KEY);
+  } catch {
+    return createDefaultState(buildWorkerUrl);
+  }
   if (!raw) return createDefaultState(buildWorkerUrl);
   try {
     const parsed = JSON.parse(raw) as Record<string, unknown>;
@@ -198,23 +238,31 @@ export function loadState(storage: StorageLike, buildWorkerUrl = ''): PersistedS
   }
 }
 
-export function saveState(storage: StorageLike, state: PersistedState): void {
+export function saveState(storage: StorageLike, state: PersistedState): boolean {
   try {
     storage.setItem(STORAGE_KEY, JSON.stringify(state));
+    return true;
   } catch {
-    // QuotaExceededError or restricted storage: fail silently rather than crashing the UI.
+    return false;
   }
 }
 
-export function saveRollbackSnapshot(storage: StorageLike, state: PersistedState): void {
+/**
+ * Save a pre-change rollback snapshot and verify it persisted. Returns `false` if storage threw
+ * (e.g., QuotaExceededError) so callers can abort destructive operations rather than claiming a
+ * recovery snapshot exists.
+ */
+export function saveRollbackSnapshot(storage: StorageLike, state: PersistedState): boolean {
   try {
     const snapshot = {
       savedAt: Date.now(),
       state: { ...state, cachedQuotes: {} },
     };
-    storage.setItem(ROLLBACK_KEY, JSON.stringify(snapshot));
+    const serialized = JSON.stringify(snapshot);
+    storage.setItem(ROLLBACK_KEY, serialized);
+    return storage.getItem(ROLLBACK_KEY) === serialized;
   } catch {
-    // Best-effort safety net.
+    return false;
   }
 }
 
@@ -222,7 +270,12 @@ export function loadRollbackSnapshot(
   storage: StorageLike,
   buildWorkerUrl = '',
 ): { savedAt: number; state: PersistedState } | null {
-  const raw = storage.getItem(ROLLBACK_KEY);
+  let raw: string | null = null;
+  try {
+    raw = storage.getItem(ROLLBACK_KEY);
+  } catch {
+    return null;
+  }
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as { savedAt?: unknown; state?: unknown };

@@ -14,6 +14,7 @@ import type {
 import {
   addToWatchlist,
   createDefaultState,
+  createSafeBrowserStorage,
   loadRollbackSnapshot,
   loadState,
   moveWatchlistItem,
@@ -21,13 +22,13 @@ import {
   saveRollbackSnapshot,
   saveState,
   STORAGE_KEY,
+  type BrowserStorageHandle,
 } from '@/storage/store';
 
 const BUILD_WORKER_URL = (import.meta.env.VITE_WORKER_URL as string | undefined) ?? '';
 
-function getBrowserStorage(): Storage {
-  return window.localStorage;
-}
+export type MutateActionResult =
+  { ok: true; selectedSymbol: string; settings: AppSettings } | { ok: false; error: string };
 
 export interface TrackerStore {
   state: PersistedState;
@@ -38,6 +39,7 @@ export interface TrackerStore {
   quotesLoading: boolean;
   chartLoading: boolean;
   issue: DataIssue | null;
+  storagePersistent: boolean;
   lastRefreshedAt: number | null;
   hasRollback: boolean;
   rollbackSavedAt: number | null;
@@ -49,13 +51,20 @@ export interface TrackerStore {
   reorderAsset: (symbol: string, direction: 'up' | 'down') => void;
   updateSettings: (patch: Partial<AppSettings>) => void;
   refreshNow: () => void;
-  applyBackup: (payload: BackupPayload) => void;
-  restoreRollback: () => boolean;
-  resetAll: () => void;
+  applyBackup: (payload: BackupPayload) => MutateActionResult;
+  restoreRollback: () => MutateActionResult;
+  resetAll: () => MutateActionResult;
 }
 
 export function useTrackerStore(routeSymbol?: string): TrackerStore {
-  const [state, setState] = useState<PersistedState>(() => loadState(getBrowserStorage(), BUILD_WORKER_URL));
+  const storageHandleRef = useRef<BrowserStorageHandle | null>(null);
+  if (!storageHandleRef.current) {
+    storageHandleRef.current = createSafeBrowserStorage();
+  }
+  const storage = storageHandleRef.current.storage;
+  const storagePersistent = storageHandleRef.current.persistent;
+
+  const [state, setState] = useState<PersistedState>(() => loadState(storage, BUILD_WORKER_URL));
   const [activeRange, setActiveRange] = useState<ChartRange>('1D');
 
   const selectedSymbol = routeSymbol ? normalizeSymbol(routeSymbol) : state.selectedSymbol;
@@ -79,41 +88,44 @@ export function useTrackerStore(routeSymbol?: string): TrackerStore {
   const [lastRefreshedAt, setLastRefreshedAt] = useState<number | null>(null);
   const [refreshNonce, setRefreshNonce] = useState(0);
   const [rollbackMeta, setRollbackMeta] = useState<{ savedAt: number } | null>(() => {
-    const snap = loadRollbackSnapshot(getBrowserStorage(), BUILD_WORKER_URL);
+    const snap = loadRollbackSnapshot(storage, BUILD_WORKER_URL);
     return snap ? { savedAt: snap.savedAt } : null;
   });
 
-  // Persist state on change
+  // Keep refs to current state/settings/cachedQuotes for async effects and synchronous rollback checks
+  const stateRef = useRef(state);
   useEffect(() => {
-    saveState(getBrowserStorage(), state);
+    stateRef.current = state;
   }, [state]);
 
-  // Sync updates from other open browser tabs
+  // Persist state on change
   useEffect(() => {
+    saveState(storage, state);
+  }, [storage, state]);
+
+  // Sync updates from other open browser tabs when localStorage is available
+  useEffect(() => {
+    if (!storagePersistent) return;
     const onStorage = (e: StorageEvent) => {
       if (e.key === STORAGE_KEY) {
-        setState(loadState(getBrowserStorage(), BUILD_WORKER_URL));
+        setState(loadState(storage, BUILD_WORKER_URL));
       }
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
-  }, []);
-
-  const settingsRef = useRef(state.settings);
-  useEffect(() => {
-    settingsRef.current = state.settings;
-  }, [state.settings]);
+  }, [storage, storagePersistent]);
 
   // Fetch quotes whenever tracked symbols, data settings, or manual refresh change.
   const symbolsKey = symbolsToTrack.join(',');
   useEffect(() => {
     let cancelled = false;
-    const settings = settingsRef.current;
+    const settings = stateRef.current.settings;
+    const cachedQuotes = stateRef.current.cachedQuotes;
 
     const run = async () => {
       if (settings.dataMode !== 'demo') setQuotesLoading(true);
       const list = symbolsKey ? symbolsKey.split(',') : [];
-      const result = await loadQuotes(list, settings);
+      const result = await loadQuotes(list, settings, fetch, cachedQuotes);
       if (cancelled) return;
 
       setQuotes((prev) => ({ ...prev, ...result.quotes }));
@@ -121,11 +133,11 @@ export function useTrackerStore(routeSymbol?: string): TrackerStore {
       setLastRefreshedAt(Date.now());
       setQuotesLoading(false);
 
-      // Persist fresh non-demo quotes into localStorage cache for offline startup resilience.
-      if (settings.dataMode !== 'demo' && !result.issue) {
+      // Persist ONLY genuinely fresh live quotes into localStorage cache (never fallback/missing symbols).
+      if (settings.dataMode !== 'demo' && Object.keys(result.freshLiveQuotes).length > 0) {
         setState((prev) => ({
           ...prev,
-          cachedQuotes: { ...prev.cachedQuotes, ...result.quotes },
+          cachedQuotes: { ...prev.cachedQuotes, ...result.freshLiveQuotes },
         }));
       }
     };
@@ -139,7 +151,7 @@ export function useTrackerStore(routeSymbol?: string): TrackerStore {
   // Fetch chart whenever selectedSymbol, activeRange, data settings, or manual refresh change.
   useEffect(() => {
     let cancelled = false;
-    const settings = settingsRef.current;
+    const settings = stateRef.current.settings;
 
     const run = async () => {
       if (settings.dataMode !== 'demo') setChartLoading(true);
@@ -222,40 +234,60 @@ export function useTrackerStore(routeSymbol?: string): TrackerStore {
     setRefreshNonce((n) => n + 1);
   }, []);
 
-  const applyBackup = useCallback((payload: BackupPayload) => {
-    const storage = getBrowserStorage();
-    setState((prev) => {
-      saveRollbackSnapshot(storage, prev);
-      setRollbackMeta({ savedAt: Date.now() });
-      return {
+  const applyBackup = useCallback(
+    (payload: BackupPayload): MutateActionResult => {
+      const current = stateRef.current;
+      const saved = saveRollbackSnapshot(storage, current);
+      if (!saved) {
+        return {
+          ok: false,
+          error:
+            'Could not save a rollback snapshot (browser storage is full or blocked). Export a JSON backup first before importing.',
+        };
+      }
+      const nextSelected = payload.selectedSymbol || payload.watchlist[0]?.symbol || 'META';
+      const nextState: PersistedState = {
         version: 1,
         watchlist: payload.watchlist,
         settings: payload.settings,
-        selectedSymbol: payload.selectedSymbol || payload.watchlist[0]?.symbol || 'META',
-        cachedQuotes: prev.cachedQuotes,
+        selectedSymbol: nextSelected,
+        cachedQuotes: current.cachedQuotes,
       };
-    });
-  }, []);
-
-  const restoreRollback = useCallback(() => {
-    const storage = getBrowserStorage();
-    const snap = loadRollbackSnapshot(storage, BUILD_WORKER_URL);
-    if (!snap) return false;
-    setState((prev) => ({
-      ...snap.state,
-      cachedQuotes: prev.cachedQuotes,
-    }));
-    return true;
-  }, []);
-
-  const resetAll = useCallback(() => {
-    const storage = getBrowserStorage();
-    setState((prev) => {
-      saveRollbackSnapshot(storage, prev);
       setRollbackMeta({ savedAt: Date.now() });
-      return createDefaultState(BUILD_WORKER_URL);
-    });
-  }, []);
+      setState(nextState);
+      return { ok: true, selectedSymbol: nextSelected, settings: nextState.settings };
+    },
+    [storage],
+  );
+
+  const restoreRollback = useCallback((): MutateActionResult => {
+    const snap = loadRollbackSnapshot(storage, BUILD_WORKER_URL);
+    if (!snap) {
+      return { ok: false, error: 'No rollback snapshot found.' };
+    }
+    const nextState: PersistedState = {
+      ...snap.state,
+      cachedQuotes: stateRef.current.cachedQuotes,
+    };
+    setState(nextState);
+    return { ok: true, selectedSymbol: nextState.selectedSymbol, settings: nextState.settings };
+  }, [storage]);
+
+  const resetAll = useCallback((): MutateActionResult => {
+    const current = stateRef.current;
+    const saved = saveRollbackSnapshot(storage, current);
+    if (!saved) {
+      return {
+        ok: false,
+        error:
+          'Could not save a rollback snapshot (browser storage is full or blocked). Export a JSON backup first before resetting.',
+      };
+    }
+    const nextState = createDefaultState(BUILD_WORKER_URL);
+    setRollbackMeta({ savedAt: Date.now() });
+    setState(nextState);
+    return { ok: true, selectedSymbol: nextState.selectedSymbol, settings: nextState.settings };
+  }, [storage]);
 
   // Guarantee active quote exists synchronously even for newly entered arbitrary symbols
   const resolvedQuotes = useMemo(() => {
@@ -263,6 +295,16 @@ export function useTrackerStore(routeSymbol?: string): TrackerStore {
     const info = fallbackTradableInfo(selectedSymbol);
     return { ...quotes, ...getDemoQuotes([info.symbol]) };
   }, [quotes, selectedSymbol]);
+
+  const storageIssue: DataIssue | null = storagePersistent
+    ? null
+    : {
+        severity: 'warning',
+        source: 'storage',
+        title: 'Browser storage is unavailable',
+        message: 'Running in a temporary in-memory session because localStorage is restricted.',
+        hint: 'Your watchlist and settings changes will not persist after reload unless you export a JSON backup.',
+      };
 
   return {
     state,
@@ -272,7 +314,8 @@ export function useTrackerStore(routeSymbol?: string): TrackerStore {
     chart,
     quotesLoading,
     chartLoading,
-    issue: quotesIssue ?? chartIssue,
+    issue: quotesIssue ?? chartIssue ?? storageIssue,
+    storagePersistent,
     lastRefreshedAt,
     hasRollback: rollbackMeta !== null,
     rollbackSavedAt: rollbackMeta?.savedAt ?? null,

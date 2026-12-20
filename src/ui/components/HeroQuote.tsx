@@ -92,7 +92,13 @@ export function HeroQuote({ quote, isFollowing, timezoneMode, onToggleFollow }: 
           </span>
           <span className={`hero__delta-text ${isUp ? 'text-up' : 'text-down'}`}>
             {formatSignedChange(quote.liveChange, quote.assetClass)}{' '}
-            {quote.assetClass === 'crypto' ? '24h' : isExtendedHeadline ? '24h' : 'today'}
+            {quote.source === 'kraken'
+              ? 'today (UTC)'
+              : quote.assetClass === 'crypto'
+                ? '24h'
+                : isExtendedHeadline
+                  ? '24h'
+                  : 'today'}
           </span>
         </div>
       </div>

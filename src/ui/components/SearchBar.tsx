@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
-import { searchAssets } from '@/data/marketService';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { searchAssets, searchLocalAssets } from '@/data/marketService';
+import { normalizeSymbol } from '@/domain/catalog';
 import { assetClassLabel } from '@/domain/sessions';
 import type { AppSettings, TradableInfo } from '@/domain/types';
 
@@ -14,30 +15,44 @@ interface SearchBarProps {
 export function SearchBar({ settings, followedSymbols, inputRef, onSelect, onToggleFollow }: SearchBarProps) {
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(false);
-  const [results, setResults] = useState<TradableInfo[]>([]);
+  const [remoteState, setRemoteState] = useState<{
+    query: string;
+    results: TradableInfo[];
+    error?: string;
+  } | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const internalInputRef = useRef<HTMLInputElement | null>(null);
   const actualInputRef = inputRef ?? internalInputRef;
 
+  // Compute local catalog + custom-ticker matches synchronously so pressing Enter right after
+  // pasting/typing always resolves against the current query (never a stale debounced list).
+  const localResults = useMemo(() => searchLocalAssets(query), [query]);
+
   useEffect(() => {
+    const trimmed = query.trim();
+    if (settings.dataMode !== 'worker' || !settings.workerUrl || !trimmed) {
+      return;
+    }
+
     let cancelled = false;
-    const handle = window.setTimeout(
-      () => {
-        void searchAssets(query, settings).then((items) => {
-          if (cancelled) return;
-          setResults(items);
-          setActiveIndex(0);
-        });
-      },
-      query.trim() ? 90 : 0,
-    );
+    const handle = window.setTimeout(() => {
+      void searchAssets(query, settings).then((res) => {
+        if (cancelled) return;
+        setRemoteState({ query, results: res.results, error: res.remoteError });
+      });
+    }, 110);
 
     return () => {
       cancelled = true;
       window.clearTimeout(handle);
     };
   }, [query, settings]);
+
+  const activeRemote = remoteState && remoteState.query === query ? remoteState : null;
+  const results = activeRemote ? activeRemote.results : localResults;
+  const remoteError = activeRemote?.error;
+  const boundedIndex = Math.min(activeIndex, Math.max(0, results.length - 1));
 
   // Close dropdown on outside click
   useEffect(() => {
@@ -72,13 +87,16 @@ export function SearchBar({ settings, followedSymbols, inputRef, onSelect, onTog
     onSelect(item);
     setQuery('');
     setOpen(false);
+    setActiveIndex(0);
     actualInputRef.current?.blur();
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (!open) {
-      if (e.key === 'ArrowDown') setOpen(true);
-      return;
+      if (e.key === 'ArrowDown') {
+        setOpen(true);
+        return;
+      }
     }
     if (e.key === 'ArrowDown') {
       e.preventDefault();
@@ -86,9 +104,14 @@ export function SearchBar({ settings, followedSymbols, inputRef, onSelect, onTog
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       setActiveIndex((i) => Math.max(0, i - 1));
-    } else if (e.key === 'Enter' && results[activeIndex]) {
-      e.preventDefault();
-      choose(results[activeIndex]!);
+    } else if (e.key === 'Enter') {
+      const normalized = normalizeSymbol(query);
+      const exact = normalized ? results.find((r) => r.symbol === normalized) : undefined;
+      const target = boundedIndex === 0 && exact ? exact : (results[boundedIndex] ?? exact ?? results[0]);
+      if (target) {
+        e.preventDefault();
+        choose(target);
+      }
     } else if (e.key === 'Escape') {
       setOpen(false);
       actualInputRef.current?.blur();
@@ -114,13 +137,14 @@ export function SearchBar({ settings, followedSymbols, inputRef, onSelect, onTog
           onFocus={() => setOpen(true)}
           onChange={(e) => {
             setQuery(e.target.value);
+            setActiveIndex(0);
             setOpen(true);
           }}
           onKeyDown={handleKeyDown}
         />
       </div>
 
-      {open && results.length > 0 && (
+      {open && (results.length > 0 || remoteError) && (
         <ul className="search-dropdown" role="listbox" data-testid="search-results">
           {results.map((item, idx) => {
             const followed = followedSymbols.has(item.symbol);
@@ -128,8 +152,8 @@ export function SearchBar({ settings, followedSymbols, inputRef, onSelect, onTog
               <li
                 key={item.symbol}
                 role="option"
-                aria-selected={idx === activeIndex}
-                className={`search-option ${idx === activeIndex ? 'search-option--active' : ''}`}
+                aria-selected={idx === boundedIndex}
+                className={`search-option ${idx === boundedIndex ? 'search-option--active' : ''}`}
               >
                 <button
                   type="button"
@@ -154,6 +178,11 @@ export function SearchBar({ settings, followedSymbols, inputRef, onSelect, onTog
               </li>
             );
           })}
+          {remoteError && (
+            <li className="search-remote-note" role="status" data-testid="search-remote-warning">
+              Remote search unavailable ({remoteError}) — showing built-in catalog &amp; custom ticker.
+            </li>
+          )}
         </ul>
       )}
     </div>

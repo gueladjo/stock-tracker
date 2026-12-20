@@ -7,7 +7,8 @@ interface WatchlistPanelProps {
   watchlist: readonly WatchlistItem[];
   selectedSymbol: string;
   quotes: Record<string, Quote>;
-  defaultTab?: 'following' | 'related';
+  activeTab: 'following' | 'related';
+  onTabChange: (tab: 'following' | 'related') => void;
   onSelectSymbol: (symbol: string) => void;
   onToggleFollow: (info: TradableInfo) => void;
   onReorder: (symbol: string, direction: 'up' | 'down') => void;
@@ -30,13 +31,13 @@ export function WatchlistPanel({
   watchlist,
   selectedSymbol,
   quotes,
-  defaultTab = 'following',
+  activeTab,
+  onTabChange,
   onSelectSymbol,
   onToggleFollow,
   onReorder,
   onRequestAdd,
 }: WatchlistPanelProps) {
-  const [activeTab, setActiveTab] = useState<'following' | 'related'>(defaultTab);
   const [editMode, setEditMode] = useState(false);
   const [discoverFilter, setDiscoverFilter] = useState<DiscoverFilter>('related');
 
@@ -75,7 +76,7 @@ export function WatchlistPanel({
           role="tab"
           aria-selected={activeTab === 'following'}
           className={`card-tab ${activeTab === 'following' ? 'card-tab--active' : ''}`}
-          onClick={() => setActiveTab('following')}
+          onClick={() => onTabChange('following')}
         >
           Following ({watchlist.length})
         </button>
@@ -84,7 +85,7 @@ export function WatchlistPanel({
           role="tab"
           aria-selected={activeTab === 'related'}
           className={`card-tab ${activeTab === 'related' ? 'card-tab--active' : ''}`}
-          onClick={() => setActiveTab('related')}
+          onClick={() => onTabChange('related')}
         >
           Related
         </button>

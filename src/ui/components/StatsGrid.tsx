@@ -12,13 +12,20 @@ interface StatCell {
 
 export function StatsGrid({ quote }: StatsGridProps) {
   const isCrypto = quote.assetClass === 'crypto';
+  const isKraken = quote.source === 'kraken';
   const isEquityLike = quote.assetClass === 'equity' || quote.assetClass === 'etf';
 
   const cells: StatCell[] = [
-    { label: isCrypto ? '24h Open' : 'Open', value: formatPrice(quote.open, quote.assetClass) },
+    {
+      label: isKraken ? 'Open (UTC)' : isCrypto ? '24h Open' : 'Open',
+      value: formatPrice(quote.open, quote.assetClass),
+    },
     { label: isCrypto ? '24h High' : 'High', value: formatPrice(quote.dayHigh, quote.assetClass) },
     { label: isCrypto ? '24h Low' : 'Low', value: formatPrice(quote.dayLow, quote.assetClass) },
-    { label: 'Prev close', value: formatPrice(quote.previousClose, quote.assetClass) },
+    {
+      label: isKraken ? 'UTC open' : 'Prev close',
+      value: formatPrice(quote.previousClose, quote.assetClass),
+    },
     { label: 'Mkt cap', value: formatCompactNumber(quote.marketCap) },
     {
       label: isEquityLike ? 'P/E ratio' : '24h Volume',

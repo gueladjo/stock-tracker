@@ -1,4 +1,5 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import type { MutateActionResult } from '@/app/useTrackerStore';
 import { checkWorkerHealth, WorkerRequestError } from '@/data/providers/worker';
 import type {
   AppSettings,
@@ -17,13 +18,27 @@ interface SettingsModalProps {
   hasRollback: boolean;
   onClose: () => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
-  onImportBackup: (payload: BackupPayload) => void;
-  onRestoreRollback: () => boolean;
-  onResetAll: () => void;
+  onImportBackup: (payload: BackupPayload) => MutateActionResult;
+  onRestoreRollback: () => MutateActionResult;
+  onResetAll: () => MutateActionResult;
 }
 
-export function SettingsModal({
-  open,
+const FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'button:not([disabled])',
+  'input:not([disabled]):not([type="hidden"]):not(.sr-only)',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(', ');
+
+function getFocusableElements(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    (el) => el.offsetParent !== null,
+  );
+}
+
+function SettingsModalDialog({
   state,
   hasRollback,
   onClose,
@@ -31,7 +46,7 @@ export function SettingsModal({
   onImportBackup,
   onRestoreRollback,
   onResetAll,
-}: SettingsModalProps) {
+}: Omit<SettingsModalProps, 'open'>) {
   const { settings } = state;
   const [workerDraft, setWorkerDraft] = useState(settings.workerUrl);
   const [healthStatus, setHealthStatus] = useState<{
@@ -43,12 +58,52 @@ export function SettingsModal({
   const [testing, setTesting] = useState(false);
   const [backupMessage, setBackupMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const currentOrigin =
     typeof window !== 'undefined' && window.location?.origin
       ? window.location.origin
       : 'https://<user>.github.io';
 
-  if (!open) return null;
+  // Move keyboard focus into dialog on open, trap Tab/Shift+Tab, close on Escape, and restore focus on close.
+  useEffect(() => {
+    const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    closeBtnRef.current?.focus();
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+        return;
+      }
+      if (e.key === 'Tab' && dialogRef.current) {
+        const focusable = getFocusableElements(dialogRef.current);
+        if (focusable.length === 0) {
+          e.preventDefault();
+          dialogRef.current.focus();
+          return;
+        }
+        const first = focusable[0]!;
+        const last = focusable[focusable.length - 1]!;
+        const active = document.activeElement;
+        if (e.shiftKey) {
+          if (active === first || !dialogRef.current.contains(active)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (active === last || !dialogRef.current.contains(active)) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      previouslyFocused?.focus();
+    };
+  }, [onClose]);
 
   const handleSaveWorker = () => {
     const cleaned = sanitizeWorkerUrl(workerDraft);
@@ -138,11 +193,41 @@ export function SettingsModal({
       setBackupMessage({ ok: false, text: parsed.error });
       return;
     }
-    onImportBackup(parsed.payload);
-    setWorkerDraft(parsed.payload.settings.workerUrl);
+    const result = onImportBackup(parsed.payload);
+    if (!result.ok) {
+      setBackupMessage({ ok: false, text: result.error });
+      return;
+    }
+    setWorkerDraft(result.settings.workerUrl);
+    setHealthStatus(null);
     setBackupMessage({
       ok: true,
       text: `Restored ${parsed.payload.watchlist.length} watchlist items (rollback snapshot saved).`,
+    });
+  };
+
+  const handleUndo = () => {
+    const result = onRestoreRollback();
+    if (!result.ok) {
+      setBackupMessage({ ok: false, text: result.error });
+      return;
+    }
+    setWorkerDraft(result.settings.workerUrl);
+    setHealthStatus(null);
+    setBackupMessage({ ok: true, text: 'Reverted to pre-change rollback snapshot.' });
+  };
+
+  const handleReset = () => {
+    const result = onResetAll();
+    if (!result.ok) {
+      setBackupMessage({ ok: false, text: result.error });
+      return;
+    }
+    setWorkerDraft(result.settings.workerUrl);
+    setHealthStatus(null);
+    setBackupMessage({
+      ok: true,
+      text: 'Reset watchlist and settings to defaults (rollback snapshot saved).',
     });
   };
 
@@ -165,15 +250,23 @@ export function SettingsModal({
   return (
     <div className="modal-backdrop" role="presentation" onClick={onClose}>
       <div
+        ref={dialogRef}
         className="modal-sheet"
         role="dialog"
         aria-modal="true"
         aria-labelledby="settings-title"
+        tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-sheet__header">
           <h2 id="settings-title">Settings &amp; Data Source</h2>
-          <button type="button" className="icon-btn" aria-label="Close settings" onClick={onClose}>
+          <button
+            ref={closeBtnRef}
+            type="button"
+            className="icon-btn"
+            aria-label="Close settings"
+            onClick={onClose}
+          >
             ×
           </button>
         </div>
@@ -336,38 +429,20 @@ export function SettingsModal({
                 onChange={(e) => void handleFileChange(e)}
               />
               {hasRollback && (
-                <button
-                  type="button"
-                  className="secondary-btn"
-                  onClick={() => {
-                    const ok = onRestoreRollback();
-                    setBackupMessage(
-                      ok
-                        ? { ok: true, text: 'Reverted to pre-change rollback snapshot.' }
-                        : { ok: false, text: 'No rollback snapshot found.' },
-                    );
-                  }}
-                >
+                <button type="button" className="secondary-btn" onClick={handleUndo}>
                   Undo Last Change
                 </button>
               )}
-              <button
-                type="button"
-                className="danger-btn"
-                onClick={() => {
-                  onResetAll();
-                  setWorkerDraft('');
-                  setBackupMessage({
-                    ok: true,
-                    text: 'Reset watchlist and settings to defaults (rollback snapshot saved).',
-                  });
-                }}
-              >
+              <button type="button" className="danger-btn" onClick={handleReset}>
                 Reset Defaults
               </button>
             </div>
             {backupMessage && (
-              <p className={`status-note ${backupMessage.ok ? 'status-note--ok' : 'status-note--err'}`}>
+              <p
+                className={`status-note ${backupMessage.ok ? 'status-note--ok' : 'status-note--err'}`}
+                role={backupMessage.ok ? 'status' : 'alert'}
+                data-testid="backup-status"
+              >
                 {backupMessage.text}
               </p>
             )}
@@ -375,5 +450,20 @@ export function SettingsModal({
         </div>
       </div>
     </div>
+  );
+}
+
+export function SettingsModal(props: SettingsModalProps) {
+  if (!props.open) return null;
+  return (
+    <SettingsModalDialog
+      state={props.state}
+      hasRollback={props.hasRollback}
+      onClose={props.onClose}
+      onUpdateSettings={props.onUpdateSettings}
+      onImportBackup={props.onImportBackup}
+      onRestoreRollback={props.onRestoreRollback}
+      onResetAll={props.onResetAll}
+    />
   );
 }

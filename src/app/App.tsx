@@ -1,16 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { HashRouter, Navigate, Route, Routes, useNavigate, useParams } from 'react-router-dom';
+import { VALID_CUSTOM_TICKER } from '@/data/marketService';
 import { fallbackTradableInfo, normalizeSymbol } from '@/domain/catalog';
-import type { ThemeMode, TradableInfo } from '@/domain/types';
+import type { BackupPayload, ThemeMode, TradableInfo } from '@/domain/types';
 import { HeroQuote } from '@/ui/components/HeroQuote';
 import { PriceChart } from '@/ui/components/PriceChart';
 import { SearchBar } from '@/ui/components/SearchBar';
 import { SettingsModal } from '@/ui/components/SettingsModal';
 import { StatsGrid } from '@/ui/components/StatsGrid';
 import { WatchlistPanel } from '@/ui/components/WatchlistPanel';
-import { useTrackerStore } from './useTrackerStore';
+import { useTrackerStore, type MutateActionResult } from './useTrackerStore';
 
 type MobileTab = 'market' | 'watchlist' | 'discover';
+type WatchlistTab = 'following' | 'related';
 
 function resolveTheme(mode: ThemeMode): 'light' | 'dark' {
   if (mode === 'light' || mode === 'dark') return mode;
@@ -37,18 +39,37 @@ function ThemeSync({ mode }: { mode: ThemeMode }) {
   return null;
 }
 
+function parseRouteSymbol(rawParam: string | undefined): { symbol?: string; invalid: boolean } {
+  if (rawParam === undefined) return { symbol: undefined, invalid: false };
+  // react-router-dom already decodes route params; never call decodeURIComponent a second time
+  // (a literal `%` such as `/#/asset/%25` would throw URIError).
+  const normalized = normalizeSymbol(rawParam);
+  if (!normalized || !VALID_CUSTOM_TICKER.test(normalized)) {
+    return { symbol: undefined, invalid: true };
+  }
+  return { symbol: normalized, invalid: false };
+}
+
 function TrackerWorkspace() {
   const params = useParams<{ symbol?: string }>();
   const navigate = useNavigate();
-  const routeSymbol = params.symbol ? normalizeSymbol(decodeURIComponent(params.symbol)) : undefined;
+  const parsedRoute = parseRouteSymbol(params.symbol);
 
-  const store = useTrackerStore(routeSymbol);
+  const store = useTrackerStore(parsedRoute.symbol);
   const { state, selectedSymbol, quotes, chart, activeRange } = store;
   const { settings } = state;
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [mobileTab, setMobileTab] = useState<MobileTab>('market');
+  const [watchlistTab, setWatchlistTab] = useState<WatchlistTab>('following');
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Recover invalid / malformed asset URLs (e.g., `/#/asset/%25`) cleanly back to a valid route.
+  useEffect(() => {
+    if (parsedRoute.invalid) {
+      navigate(`/asset/${encodeURIComponent(selectedSymbol)}`, { replace: true });
+    }
+  }, [parsedRoute.invalid, selectedSymbol, navigate]);
 
   const activeQuote = quotes[selectedSymbol];
   const followedSet = useMemo(() => new Set(state.watchlist.map((w) => w.symbol)), [state.watchlist]);
@@ -73,6 +94,33 @@ function TrackerWorkspace() {
     }, 30);
   };
 
+  const handleWatchlistTabChange = (nextTab: WatchlistTab) => {
+    setWatchlistTab(nextTab);
+    if (mobileTab !== 'market') {
+      setMobileTab(nextTab === 'related' ? 'discover' : 'watchlist');
+    }
+  };
+
+  const handleMobileNav = (target: MobileTab) => {
+    setMobileTab(target);
+    if (target === 'watchlist') setWatchlistTab('following');
+    else if (target === 'discover') setWatchlistTab('related');
+  };
+
+  const syncRouteAfterMutate = (res: MutateActionResult): MutateActionResult => {
+    if (res.ok) {
+      navigate(`/asset/${encodeURIComponent(res.selectedSymbol)}`, { replace: true });
+    }
+    return res;
+  };
+
+  const handleImportBackup = (payload: BackupPayload): MutateActionResult =>
+    syncRouteAfterMutate(store.applyBackup(payload));
+
+  const handleRestoreRollback = (): MutateActionResult => syncRouteAfterMutate(store.restoreRollback());
+
+  const handleResetAll = (): MutateActionResult => syncRouteAfterMutate(store.resetAll());
+
   const toggleLightDark = () => {
     const current = resolveTheme(settings.theme);
     store.updateSettings({ theme: current === 'dark' ? 'light' : 'dark' });
@@ -87,7 +135,9 @@ function TrackerWorkspace() {
         : { label: 'Live · Worker', cls: 'status-chip--live' }
       : settings.dataMode === 'browser-direct'
         ? store.issue?.source === 'kraken'
-          ? { label: 'Crypto Feed Error', cls: 'status-chip--error' }
+          ? store.issue.severity === 'error'
+            ? { label: 'Crypto Feed Error', cls: 'status-chip--error' }
+            : { label: 'Crypto Partial', cls: 'status-chip--warn' }
           : { label: 'Live Crypto · Demo Stocks', cls: 'status-chip--hybrid' }
         : { label: 'Demo Data', cls: 'status-chip--demo' };
 
@@ -177,13 +227,15 @@ function TrackerWorkspace() {
             {store.issue.hint && <p className="alert-banner__hint">{store.issue.hint}</p>}
           </div>
           <div className="alert-banner__actions">
-            <button type="button" className="alert-btn alert-btn--primary" onClick={store.refreshNow}>
-              Retry
-            </button>
+            {store.issue.source !== 'storage' && (
+              <button type="button" className="alert-btn alert-btn--primary" onClick={store.refreshNow}>
+                Retry
+              </button>
+            )}
             <button type="button" className="alert-btn" onClick={() => setSettingsOpen(true)}>
               Settings
             </button>
-            {settings.dataMode === 'worker' && (
+            {settings.dataMode === 'worker' && store.issue.source === 'worker' && (
               <button
                 type="button"
                 className="alert-btn"
@@ -209,6 +261,8 @@ function TrackerWorkspace() {
 
               <PriceChart
                 series={chart}
+                expectedSymbol={selectedSymbol}
+                referenceQuote={activeQuote}
                 assetClass={activeInfo.assetClass}
                 activeRange={activeRange}
                 showExtendedBands={settings.showExtendedBands}
@@ -225,11 +279,11 @@ function TrackerWorkspace() {
 
         <div className="workspace__side">
           <WatchlistPanel
-            key={mobileTab === 'discover' ? 'related' : 'following'}
             watchlist={state.watchlist}
             selectedSymbol={selectedSymbol}
             quotes={quotes}
-            defaultTab={mobileTab === 'discover' ? 'related' : 'following'}
+            activeTab={watchlistTab}
+            onTabChange={handleWatchlistTabChange}
             onSelectSymbol={handleSelectSymbol}
             onToggleFollow={store.toggleFollow}
             onReorder={store.reorderAsset}
@@ -242,7 +296,7 @@ function TrackerWorkspace() {
         <button
           type="button"
           className={`mobile-nav__item ${mobileTab === 'market' ? 'mobile-nav__item--active' : ''}`}
-          onClick={() => setMobileTab('market')}
+          onClick={() => handleMobileNav('market')}
         >
           <span className="mobile-nav__icon" aria-hidden="true">
             ◔
@@ -252,7 +306,7 @@ function TrackerWorkspace() {
         <button
           type="button"
           className={`mobile-nav__item ${mobileTab === 'watchlist' ? 'mobile-nav__item--active' : ''}`}
-          onClick={() => setMobileTab('watchlist')}
+          onClick={() => handleMobileNav('watchlist')}
         >
           <span className="mobile-nav__icon" aria-hidden="true">
             ★
@@ -262,7 +316,7 @@ function TrackerWorkspace() {
         <button
           type="button"
           className={`mobile-nav__item ${mobileTab === 'discover' ? 'mobile-nav__item--active' : ''}`}
-          onClick={() => setMobileTab('discover')}
+          onClick={() => handleMobileNav('discover')}
         >
           <span className="mobile-nav__icon" aria-hidden="true">
             ◎
@@ -283,9 +337,9 @@ function TrackerWorkspace() {
         hasRollback={store.hasRollback}
         onClose={() => setSettingsOpen(false)}
         onUpdateSettings={store.updateSettings}
-        onImportBackup={store.applyBackup}
-        onRestoreRollback={store.restoreRollback}
-        onResetAll={store.resetAll}
+        onImportBackup={handleImportBackup}
+        onRestoreRollback={handleRestoreRollback}
+        onResetAll={handleResetAll}
       />
     </div>
   );
