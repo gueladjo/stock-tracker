@@ -1,0 +1,18 @@
+node_modules
+dist
+dev-dist
+playwright-report
+test-results
+coverage
+screenshots
+*.local
+.DS_Store
+.env
+.env.*
+!.env.example
+*:Zone.Identifier
+# Project-local Playwright runtime libraries (npm run setup:e2e)
+work/
+# Cloudflare Wrangler local build/state
+worker/.wrangler/
+worker/node_modules/
