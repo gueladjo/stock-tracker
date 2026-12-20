@@ -1,0 +1,156 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import { handleWorkerRequest } from '../../worker/src/index';
+import { resetCrumbCache } from '../../worker/src/yahoo';
+
+function jsonRes(body: unknown, status = 200, headers?: Record<string, string>): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json', ...headers },
+  });
+}
+
+describe('Cloudflare Worker proxy', () => {
+  beforeEach(() => {
+    resetCrumbCache();
+  });
+
+  it('serves /api/health with CORS headers and enforces ALLOWED_ORIGINS', async () => {
+    const openRes = await handleWorkerRequest(
+      new Request('https://worker.test/api/health', { headers: { Origin: 'https://user.github.io' } }),
+      { ALLOWED_ORIGINS: '*' },
+    );
+    expect(openRes.status).toBe(200);
+    expect(openRes.headers.get('Access-Control-Allow-Origin')).toBe('*');
+
+    const blockedRes = await handleWorkerRequest(
+      new Request('https://worker.test/api/health', { headers: { Origin: 'https://evil.example' } }),
+      { ALLOWED_ORIGINS: 'https://user.github.io' },
+    );
+    expect(blockedRes.status).toBe(403);
+  });
+
+  it('normalizes Yahoo v7 quotes including overnightMarketPrice (Blue Ocean ATS)', async () => {
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.startsWith('https://fc.yahoo.com')) {
+        return new Response('', { status: 404, headers: { 'set-cookie': 'A3=abc123; Path=/;' } });
+      }
+      if (url.includes('/v1/test/getcrumb')) {
+        return new Response('test-crumb-token', { status: 200 });
+      }
+      if (url.includes('/v7/finance/quote')) {
+        return jsonRes({
+          quoteResponse: {
+            result: [
+              {
+                symbol: 'META',
+                longName: 'Meta Platforms, Inc.',
+                exchange: 'NMS',
+                currency: 'USD',
+                quoteType: 'EQUITY',
+                marketState: 'POSTPOST',
+                regularMarketPrice: 712.46,
+                regularMarketChange: 8.66,
+                regularMarketChangePercent: 1.23,
+                regularMarketTime: 1766005200,
+                regularMarketPreviousClose: 703.8,
+                postMarketPrice: 715.0,
+                postMarketTime: 1766019600,
+                overnightMarketPrice: 718.9,
+                overnightMarketChange: 6.44,
+                overnightMarketChangePercent: 0.9,
+                overnightMarketTime: 1766031600,
+                marketCap: 1.85e12,
+                trailingPE: 24.29,
+              },
+            ],
+          },
+        });
+      }
+      return jsonRes({}, 404);
+    };
+
+    const res = await handleWorkerRequest(
+      new Request('https://worker.test/api/quotes?symbols=META'),
+      { ALLOWED_ORIGINS: '*' },
+      mockFetch,
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      quotes: Array<{ symbol: string; overnightPrice?: number; regularPrice: number }>;
+    };
+    expect(body.quotes[0]?.symbol).toBe('META');
+    expect(body.quotes[0]?.regularPrice).toBe(712.46);
+    expect(body.quotes[0]?.overnightPrice).toBe(718.9);
+  });
+
+  it('falls back to Yahoo v8 chart meta when crumb auth fails and stitches overnight ticks on 1D chart', async () => {
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.startsWith('https://fc.yahoo.com')) {
+        return new Response('', { status: 500 });
+      }
+      if (url.includes('/v8/finance/chart/META')) {
+        return jsonRes({
+          chart: {
+            result: [
+              {
+                meta: {
+                  symbol: 'META',
+                  shortName: 'Meta Platforms Inc',
+                  exchangeName: 'NMS',
+                  currency: 'USD',
+                  instrumentType: 'EQUITY',
+                  regularMarketPrice: 712.46,
+                  regularMarketTime: 1766005200,
+                  chartPreviousClose: 703.8,
+                },
+                timestamp: [1766004900, 1766005200, 1766008800],
+                indicators: {
+                  quote: [{ close: [711.9, 712.46, 714.8], volume: [100, 200, 50] }],
+                },
+              },
+            ],
+          },
+        });
+      }
+      return jsonRes({}, 404);
+    };
+
+    const quoteRes = await handleWorkerRequest(
+      new Request('https://worker.test/api/quotes?symbols=META'),
+      undefined,
+      mockFetch,
+    );
+    expect(quoteRes.status).toBe(200);
+    const quoteBody = (await quoteRes.json()) as {
+      quotes: Array<{ regularPrice: number; postMarketPrice?: number }>;
+    };
+    expect(quoteBody.quotes[0]?.regularPrice).toBe(712.46);
+    expect(quoteBody.quotes[0]?.postMarketPrice).toBe(714.8);
+
+    const chartRes = await handleWorkerRequest(
+      new Request('https://worker.test/api/chart?symbol=META&range=1D'),
+      undefined,
+      mockFetch,
+    );
+    expect(chartRes.status).toBe(200);
+    const chartBody = (await chartRes.json()) as { points: Array<{ price: number }> };
+    expect(chartBody.points.length).toBe(3);
+  });
+
+  it('validates parameters and methods cleanly', async () => {
+    const badMethod = await handleWorkerRequest(
+      new Request('https://worker.test/api/health', { method: 'POST' }),
+    );
+    expect(badMethod.status).toBe(405);
+
+    const missingSymbols = await handleWorkerRequest(new Request('https://worker.test/api/quotes'));
+    expect(missingSymbols.status).toBe(400);
+
+    const badRange = await handleWorkerRequest(
+      new Request('https://worker.test/api/chart?symbol=META&range=99Y'),
+    );
+    expect(badRange.status).toBe(400);
+  });
+});

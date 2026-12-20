@@ -1,0 +1,116 @@
+import { describe, expect, it } from 'vitest';
+import { resolveQuote } from '@/domain/pricing';
+
+describe('resolveQuote headline 24h pricing', () => {
+  const regTime = Date.parse('2026-12-17T21:00:00Z'); // 4:00 PM EST
+  const postTime = Date.parse('2026-12-18T00:59:00Z'); // 7:59 PM EST
+  const ovnTime = Date.parse('2026-12-18T04:20:00Z'); // 11:20 PM EST
+
+  it('prioritizes overnight 23/5 price as headline when it is freshest while keeping regular close', () => {
+    const q = resolveQuote(
+      {
+        symbol: 'META',
+        name: 'Meta Platforms Inc',
+        exchange: 'NASDAQ',
+        currency: 'USD',
+        assetClass: 'equity',
+        supports24h: true,
+        previousClose: 703.8,
+        regularPrice: 712.46,
+        regularTime: regTime,
+        postMarketPrice: 715.0,
+        postMarketTime: postTime,
+        overnightPrice: 718.4,
+        overnightTime: ovnTime,
+        source: 'worker',
+        fetchedAt: ovnTime,
+      },
+      ovnTime,
+    );
+
+    expect(q.livePrice).toBe(718.4);
+    expect(q.activeSession).toBe('overnight');
+    expect(q.venueLabel).toBe('Blue Ocean ATS · 23/5');
+    expect(q.liveChange).toBeCloseTo(14.6, 2);
+    expect(q.liveChangePercent).toBeCloseTo((14.6 / 703.8) * 100, 2);
+
+    // Regular close remains intact for the secondary breakdown strip
+    expect(q.regularPrice).toBe(712.46);
+    expect(q.regularChange).toBeCloseTo(8.66, 2);
+    expect(q.postMarketPrice).toBe(715.0);
+  });
+
+  it('uses after-hours price when overnight is absent', () => {
+    const q = resolveQuote(
+      {
+        symbol: 'AAPL',
+        name: 'Apple Inc',
+        exchange: 'NASDAQ',
+        currency: 'USD',
+        assetClass: 'equity',
+        supports24h: true,
+        previousClose: 328.72,
+        regularPrice: 337.76,
+        regularTime: regTime,
+        postMarketPrice: 339.1,
+        postMarketTime: postTime,
+        source: 'worker',
+        fetchedAt: postTime,
+      },
+      postTime,
+    );
+
+    expect(q.livePrice).toBe(339.1);
+    expect(q.activeSession).toBe('post');
+  });
+
+  it('keeps regular session price when it is newer than an older pre-market quote', () => {
+    const preTime = Date.parse('2026-12-17T13:30:00Z');
+    const midday = Date.parse('2026-12-17T18:00:00Z');
+    const q = resolveQuote(
+      {
+        symbol: 'NVDA',
+        name: 'NVIDIA Corp',
+        exchange: 'NASDAQ',
+        currency: 'USD',
+        assetClass: 'equity',
+        supports24h: true,
+        previousClose: 137.78,
+        regularPrice: 141.22,
+        regularTime: midday,
+        preMarketPrice: 139.5,
+        preMarketTime: preTime,
+        source: 'worker',
+        fetchedAt: midday,
+      },
+      midday,
+    );
+
+    expect(q.livePrice).toBe(141.22);
+    expect(q.activeSession).toBe('regular');
+  });
+
+  it('marks crypto quotes as continuous 24/7', () => {
+    const q = resolveQuote(
+      {
+        symbol: 'BTC-USD',
+        name: 'Bitcoin USD',
+        exchange: 'KRAKEN',
+        currency: 'USD',
+        assetClass: 'crypto',
+        supports24h: true,
+        previousClose: 98000,
+        regularPrice: 101000,
+        regularTime: ovnTime,
+        source: 'kraken',
+        fetchedAt: ovnTime,
+      },
+      ovnTime,
+    );
+
+    expect(q.activeSession).toBe('continuous');
+    expect(q.venueLabel).toBe('Kraken · 24/7');
+    expect(q.livePrice).toBe(101000);
+    expect(q.liveChange).toBe(3000);
+  });
+});

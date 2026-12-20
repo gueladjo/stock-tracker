@@ -1,0 +1,51 @@
+import { describe, expect, it } from 'vitest';
+import {
+  fallbackTradableInfo,
+  getRelatedSymbols,
+  inferAssetClassFromSymbol,
+  searchCatalog,
+} from '@/domain/catalog';
+import {
+  formatCompactNumber,
+  formatPercent,
+  formatPrice,
+  formatSignedChange,
+  symbolMonogram,
+} from '@/domain/format';
+
+describe('formatters and catalog', () => {
+  it('formats equity, crypto, and FX prices with appropriate decimal precision', () => {
+    expect(formatPrice(712.46, 'equity')).toBe('712.46');
+    expect(formatPrice(1.0548, 'fx')).toBe('1.0548');
+    expect(formatPrice(0.3715, 'crypto')).toBe('0.3715');
+    expect(formatPrice(101640.5, 'crypto')).toBe('101,640.50');
+    expect(formatPrice(undefined, 'equity')).toBe('—');
+  });
+
+  it('formats signed changes, percentages, and compact numbers', () => {
+    expect(formatSignedChange(8.66, 'equity')).toBe('+8.66');
+    expect(formatSignedChange(-2.1, 'equity')).toBe('-2.10');
+    expect(formatPercent(1.234)).toBe('1.23%');
+    expect(formatPercent(-0.456, { signed: true })).toBe('-0.46%');
+    expect(formatCompactNumber(1.85e12)).toBe('1.85T');
+    expect(formatCompactNumber(64.6e9)).toBe('64.60B');
+    expect(formatCompactNumber(16_420_000)).toBe('16.42M');
+  });
+
+  it('infers asset classes and ranks catalog searches cleanly', () => {
+    expect(inferAssetClassFromSymbol('BTC-USD')).toBe('crypto');
+    expect(inferAssetClassFromSymbol('^GSPC')).toBe('index');
+    expect(inferAssetClassFromSymbol('EURUSD=X')).toBe('fx');
+    expect(inferAssetClassFromSymbol('GC=F')).toBe('commodity');
+    expect(inferAssetClassFromSymbol('ORCL')).toBe('equity');
+
+    const results = searchCatalog('meta');
+    expect(results[0]?.symbol).toBe('META');
+    expect(getRelatedSymbols('META').slice(0, 4)).toEqual(['AMZN', 'MSFT', 'NVDA', 'AAPL']);
+
+    const custom = fallbackTradableInfo('avgo');
+    expect(custom.symbol).toBe('AVGO');
+    expect(custom.supports24h).toBe(true);
+    expect(symbolMonogram('BTC-USD')).toBe('BTC');
+  });
+});
