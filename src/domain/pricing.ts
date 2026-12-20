@@ -180,9 +180,19 @@ export function resolveQuote(input: RawQuoteInput, nowMs: number = input.fetched
     const clockSession = classifyTradingSession(nowMs, input.assetClass);
     const hinted = normalizeMarketStateHint(input.marketStateHint);
 
-    // Preserve explicit extended/overnight session when its price won, unless market is closed for the weekend.
-    if (clockSession === 'closed' && hinted === 'closed') {
+    // On weekends / closed windows, distinguish current market status ('closed') from the last trade's venue
+    // even when upstream omits an explicit marketStateHint (such as Yahoo's v8 fallback).
+    if (clockSession === 'closed' && (!hinted || hinted === 'closed')) {
       activeSession = 'closed';
+      if (winner.session !== 'regular') {
+        const lastSessionLabel =
+          winner.session === 'overnight'
+            ? 'Overnight'
+            : winner.session === 'pre'
+              ? 'Pre-market'
+              : 'After-hours';
+        venueLabel = `Last trade: ${lastSessionLabel} · ${input.exchange}`;
+      }
     } else if (winner.session === 'regular' && hinted === 'closed') {
       activeSession = 'closed';
     } else {

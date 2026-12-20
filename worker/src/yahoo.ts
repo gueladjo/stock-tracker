@@ -241,6 +241,56 @@ export interface YahooChartOutcome {
   upstreamError?: string;
 }
 
+export interface YahooSearchOutcome {
+  results: NormalizedSearchItem[];
+  upstreamError?: string;
+}
+
+const workerEtFormatter = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York',
+  weekday: 'short',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+});
+
+const WORKER_WEEKDAYS: Record<string, number> = {
+  Sun: 0,
+  Mon: 1,
+  Tue: 2,
+  Wed: 3,
+  Thu: 4,
+  Fri: 5,
+  Sat: 6,
+};
+
+/**
+ * Standalone DST-aware US Eastern Time session classifier for equity/ETF fallback ticks
+ * (mirrors src/domain/sessions.ts without importing root aliases so worker/ stays standalone).
+ */
+export function classifyWorkerEquitySession(
+  timestampMs: number,
+): 'overnight' | 'pre' | 'regular' | 'post' | 'closed' {
+  const parts = workerEtFormatter.formatToParts(new Date(timestampMs));
+  let weekday = 'Mon';
+  let hour = 0;
+  let minute = 0;
+  for (const p of parts) {
+    if (p.type === 'weekday') weekday = p.value;
+    else if (p.type === 'hour') hour = Number(p.value) % 24;
+    else if (p.type === 'minute') minute = Number(p.value);
+  }
+  const day = WORKER_WEEKDAYS[weekday] ?? 1;
+  const mins = hour * 60 + minute;
+  if (day === 6) return 'closed';
+  if (day === 0) return mins >= 20 * 60 ? 'overnight' : 'closed';
+  if (mins < 4 * 60) return 'overnight';
+  if (mins < 9 * 60 + 30) return 'pre';
+  if (mins < 16 * 60) return 'regular';
+  if (mins < 20 * 60) return 'post';
+  return day === 5 ? 'closed' : 'overnight';
+}
+
 async function fetchQuoteFromChartFallback(
   symbol: string,
   fetchFn: typeof fetch,
@@ -303,11 +353,40 @@ async function fetchQuoteFromChartFallback(
   }
 
   const regTime = toMs(meta.regularMarketTime) ?? nowMs;
-  const hasNewerExtended =
-    latestPrice !== undefined &&
-    latestTime !== undefined &&
-    latestTime > regTime &&
-    (assetClass === 'equity' || assetClass === 'etf');
+  const isEquityLike = assetClass === 'equity' || assetClass === 'etf';
+  const hasNewerTick =
+    isEquityLike && latestPrice !== undefined && latestTime !== undefined && latestTime > regTime;
+  const latestSession =
+    hasNewerTick && latestTime !== undefined ? classifyWorkerEquitySession(latestTime) : null;
+
+  let resolvedRegularPrice = regularPrice;
+  let resolvedRegularTime = regTime;
+  let preMarketPrice: number | undefined;
+  let preMarketTime: number | undefined;
+  let postMarketPrice: number | undefined;
+  let postMarketTime: number | undefined;
+  let overnightPrice: number | undefined;
+  let overnightTime: number | undefined;
+
+  if (hasNewerTick && latestPrice !== undefined && latestTime !== undefined) {
+    if (latestSession === 'pre') {
+      preMarketPrice = latestPrice;
+      preMarketTime = latestTime;
+    } else if (latestSession === 'overnight') {
+      overnightPrice = latestPrice;
+      overnightTime = latestTime;
+    } else if (latestSession === 'post') {
+      postMarketPrice = latestPrice;
+      postMarketTime = latestTime;
+    } else if (latestSession === 'regular') {
+      resolvedRegularPrice = latestPrice;
+      resolvedRegularTime = latestTime;
+    } else {
+      // Closed timestamp edge case (e.g., 20:00:01 Fri print): treat as after-hours print
+      postMarketPrice = latestPrice;
+      postMarketTime = latestTime;
+    }
+  }
 
   return {
     quote: {
@@ -320,11 +399,15 @@ async function fetchQuoteFromChartFallback(
       currency: typeof meta.currency === 'string' ? meta.currency.toUpperCase() : 'USD',
       assetClass,
       supports24h: assetClass !== 'index',
-      regularPrice,
-      regularTime: regTime,
+      regularPrice: resolvedRegularPrice,
+      regularTime: resolvedRegularTime,
       previousClose,
-      postMarketPrice: hasNewerExtended ? latestPrice : undefined,
-      postMarketTime: hasNewerExtended ? latestTime : undefined,
+      preMarketPrice,
+      preMarketTime,
+      postMarketPrice,
+      postMarketTime,
+      overnightPrice,
+      overnightTime,
       open: num(meta.regularMarketOpen),
       dayHigh: num(meta.regularMarketDayHigh),
       dayLow: num(meta.regularMarketDayLow),
@@ -491,12 +574,25 @@ export async function fetchYahooChart(
 export async function fetchYahooSearch(
   query: string,
   fetchFn: typeof fetch = fetch,
-): Promise<NormalizedSearchItem[]> {
+): Promise<YahooSearchOutcome> {
   const q = query.trim();
-  if (!q) return [];
+  if (!q) return { results: [] };
   const url = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(q)}&quotesCount=10&newsCount=0`;
-  const res = await fetchFn(url, { headers: { 'User-Agent': YAHOO_UA } });
-  if (!res.ok) return [];
+  let res: Response;
+  try {
+    res = await fetchFn(url, { headers: { 'User-Agent': YAHOO_UA } });
+  } catch (err) {
+    return {
+      results: [],
+      upstreamError: err instanceof Error ? err.message : 'Upstream network error',
+    };
+  }
+  if (!res.ok) {
+    return {
+      results: [],
+      upstreamError: `Yahoo Finance search returned HTTP ${res.status}`,
+    };
+  }
 
   const body = (await res.json()) as {
     quotes?: Array<Record<string, unknown>>;
@@ -522,5 +618,5 @@ export async function fetchYahooSearch(
       supports24h: assetClass !== 'index',
     });
   }
-  return out;
+  return { results: out };
 }

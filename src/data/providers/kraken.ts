@@ -20,13 +20,28 @@ export const KRAKEN_PAIR_MAP: Record<string, string> = {
   'LINK-USD': 'LINKUSD',
 };
 
+/**
+ * Verified Kraken response keys per symbol (Kraken may return legacy X/Z prefixed keys or modern
+ * keys depending on the pair). Never fall back to an unrelated entry in a batch response.
+ */
+const KRAKEN_PAIR_ALIASES: Record<string, readonly string[]> = {
+  'BTC-USD': ['XXBTZUSD', 'XBTUSD', 'XBT/USD'],
+  'ETH-USD': ['XETHZUSD', 'ETHUSD', 'ETH/USD'],
+  'SOL-USD': ['SOLUSD', 'SOL/USD'],
+  'XRP-USD': ['XXRPZUSD', 'XRPUSD', 'XRP/USD'],
+  'DOGE-USD': ['XDGUSD', 'XXDGZUSD', 'DOGEUSD', 'DOGE/USD'],
+  'ADA-USD': ['ADAUSD', 'ADA/USD'],
+  'AVAX-USD': ['AVAXUSD', 'AVAX/USD'],
+  'LINK-USD': ['LINKUSD', 'LINK/USD'],
+};
+
 export function isKrakenSupported(symbol: string): boolean {
   return normalizeSymbol(symbol) in KRAKEN_PAIR_MAP;
 }
 
 interface KrakenTickerEntry {
   c: [string, string]; // last trade closed [price, lot volume]
-  o: string; // today's opening price
+  o: string; // today's opening price (00:00 UTC)
   h: [string, string]; // high [today, last 24h]
   l: [string, string]; // low [today, last 24h]
   v: [string, string]; // volume [today, last 24h]
@@ -37,10 +52,13 @@ interface KrakenResponse<T> {
   result?: T;
 }
 
-function pickKrakenEntry<T>(result: Record<string, T>, pairKey: string): T | undefined {
-  if (pairKey in result) return result[pairKey];
-  const entries = Object.entries(result).filter(([k]) => k !== 'last');
-  return entries[0]?.[1];
+function matchKrakenEntry<T>(result: Record<string, T>, symbol: string): T | undefined {
+  const aliases = KRAKEN_PAIR_ALIASES[symbol];
+  if (!aliases) return undefined;
+  for (const key of aliases) {
+    if (key in result) return result[key];
+  }
+  return undefined;
 }
 
 export async function fetchKrakenQuotes(
@@ -48,7 +66,7 @@ export async function fetchKrakenQuotes(
   fetchFn: typeof fetch = fetch,
   nowMs = Date.now(),
 ): Promise<Record<string, Quote>> {
-  const supported = symbols.map((s) => normalizeSymbol(s)).filter((s) => s in KRAKEN_PAIR_MAP);
+  const supported = [...new Set(symbols.map((s) => normalizeSymbol(s)).filter((s) => s in KRAKEN_PAIR_MAP))];
   if (supported.length === 0) return {};
 
   const pairs = supported.map((s) => KRAKEN_PAIR_MAP[s]!).join(',');
@@ -63,12 +81,11 @@ export async function fetchKrakenQuotes(
 
   const out: Record<string, Quote> = {};
   for (const symbol of supported) {
-    const pairKey = KRAKEN_PAIR_MAP[symbol]!;
-    const entry = pickKrakenEntry(body.result, pairKey);
+    const entry = matchKrakenEntry(body.result, symbol);
     if (!entry) continue;
 
     const lastPrice = Number(entry.c[0]);
-    const open24h = Number(entry.o);
+    const openUtcDay = Number(entry.o);
     if (!Number.isFinite(lastPrice) || lastPrice <= 0) continue;
 
     const info = fallbackTradableInfo(symbol);
@@ -86,8 +103,8 @@ export async function fetchKrakenQuotes(
         supports24h: true,
         regularPrice: lastPrice,
         regularTime: nowMs,
-        previousClose: Number.isFinite(open24h) && open24h > 0 ? open24h : lastPrice,
-        open: Number.isFinite(open24h) ? open24h : undefined,
+        previousClose: Number.isFinite(openUtcDay) && openUtcDay > 0 ? openUtcDay : lastPrice,
+        open: Number.isFinite(openUtcDay) ? openUtcDay : undefined,
         dayHigh: Number.isFinite(high24h) ? high24h : undefined,
         dayLow: Number.isFinite(low24h) ? low24h : undefined,
         volume: Number.isFinite(vol24h) ? vol24h * lastPrice : undefined,
@@ -100,16 +117,31 @@ export async function fetchKrakenQuotes(
   return out;
 }
 
-const KRAKEN_RANGE_CONFIG: Record<ChartRange, { intervalMin: number; lookbackSec: number }> = {
-  '1D': { intervalMin: 15, lookbackSec: 24 * 3600 },
-  '5D': { intervalMin: 60, lookbackSec: 5 * 24 * 3600 },
-  '1M': { intervalMin: 240, lookbackSec: 30 * 24 * 3600 },
-  '6M': { intervalMin: 1440, lookbackSec: 180 * 24 * 3600 },
-  YTD: { intervalMin: 1440, lookbackSec: 365 * 24 * 3600 },
-  '1Y': { intervalMin: 1440, lookbackSec: 365 * 24 * 3600 },
-  '5Y': { intervalMin: 10080, lookbackSec: 5 * 365 * 24 * 3600 },
-  MAX: { intervalMin: 21600, lookbackSec: 10 * 365 * 24 * 3600 },
-};
+export function startOfUtcYearMs(nowMs: number): number {
+  const year = new Date(nowMs).getUTCFullYear();
+  return Date.UTC(year, 0, 1, 0, 0, 0, 0);
+}
+
+function krakenRangeQuery(range: ChartRange, nowMs: number): { intervalMin: number; sinceMs: number } {
+  if (range === 'YTD') {
+    const jan1 = startOfUtcYearMs(nowMs);
+    const daysElapsed = Math.max(1, (nowMs - jan1) / (24 * 3600_000));
+    const intervalMin = daysElapsed <= 3 ? 15 : daysElapsed <= 20 ? 60 : daysElapsed <= 60 ? 240 : 1440;
+    return { intervalMin, sinceMs: jan1 };
+  }
+
+  const staticRanges: Record<Exclude<ChartRange, 'YTD'>, { intervalMin: number; lookbackMs: number }> = {
+    '1D': { intervalMin: 15, lookbackMs: 24 * 3600_000 },
+    '5D': { intervalMin: 60, lookbackMs: 5 * 24 * 3600_000 },
+    '1M': { intervalMin: 240, lookbackMs: 30 * 24 * 3600_000 },
+    '6M': { intervalMin: 1440, lookbackMs: 180 * 24 * 3600_000 },
+    '1Y': { intervalMin: 1440, lookbackMs: 365 * 24 * 3600_000 },
+    '5Y': { intervalMin: 10080, lookbackMs: 5 * 365 * 24 * 3600_000 },
+    MAX: { intervalMin: 21600, lookbackMs: 10 * 365 * 24 * 3600_000 },
+  };
+  const cfg = staticRanges[range];
+  return { intervalMin: cfg.intervalMin, sinceMs: nowMs - cfg.lookbackMs };
+}
 
 type KrakenOhlcRow = [number, string, string, string, string, string, string, number];
 
@@ -125,9 +157,9 @@ export async function fetchKrakenChart(
     throw new Error(`${normalized} is not mapped for direct Kraken fetch.`);
   }
 
-  const cfg = KRAKEN_RANGE_CONFIG[range];
-  const sinceSec = Math.floor(nowMs / 1000) - cfg.lookbackSec;
-  const url = `${KRAKEN_BASE}/OHLC?pair=${encodeURIComponent(pairKey)}&interval=${cfg.intervalMin}&since=${sinceSec}`;
+  const { intervalMin, sinceMs } = krakenRangeQuery(range, nowMs);
+  const sinceSec = Math.floor(sinceMs / 1000);
+  const url = `${KRAKEN_BASE}/OHLC?pair=${encodeURIComponent(pairKey)}&interval=${intervalMin}&since=${sinceSec}`;
   const res = await fetchFn(url);
   if (!res.ok) {
     throw new Error(`Kraken OHLC request failed (${res.status})`);
@@ -137,7 +169,7 @@ export async function fetchKrakenChart(
     throw new Error(`Kraken OHLC error: ${body.error?.join(', ') || 'empty result'}`);
   }
 
-  const rawRows = pickKrakenEntry(body.result, pairKey);
+  const rawRows = matchKrakenEntry(body.result, normalized);
   if (!Array.isArray(rawRows) || rawRows.length === 0) {
     throw new Error(`No Kraken OHLC rows returned for ${normalized}`);
   }
@@ -148,12 +180,17 @@ export async function fetchKrakenChart(
     const close = Number(row[4]);
     const vol = Number(row[6]);
     if (!Number.isFinite(ts) || !Number.isFinite(close) || close <= 0) continue;
+    if (range === 'YTD' && ts < sinceMs) continue;
     points.push({
       timestamp: ts,
       price: close,
       volume: Number.isFinite(vol) ? vol : undefined,
       session: 'continuous',
     });
+  }
+
+  if (points.length === 0) {
+    throw new Error(`No Kraken OHLC rows in requested ${range} window for ${normalized}`);
   }
 
   const previousClose = points[0]?.price ?? 0;

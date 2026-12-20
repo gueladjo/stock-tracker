@@ -175,8 +175,19 @@ export async function handleWorkerRequest(
       if (!q) {
         return jsonResponse({ results: [] }, 200, allowOrigin, 60);
       }
-      const results = await fetchYahooSearch(q, fetchFn);
-      return jsonResponse({ results }, 200, allowOrigin, 300);
+      const outcome = await fetchYahooSearch(q, fetchFn);
+      if (outcome.upstreamError) {
+        return jsonResponse(
+          {
+            error: 'Upstream Yahoo Finance search failed',
+            code: 'UPSTREAM_ERROR',
+            detail: outcome.upstreamError,
+          },
+          502,
+          allowOrigin,
+        );
+      }
+      return jsonResponse({ results: outcome.results }, 200, allowOrigin, 300);
     }
 
     return jsonResponse({ error: 'Not found', code: 'NOT_FOUND' }, 404, allowOrigin);

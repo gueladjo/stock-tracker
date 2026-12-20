@@ -736,7 +736,12 @@ export function getDemoChart(symbol: string, range: ChartRange, nowMs = DEMO_NOW
       quote.assetClass,
     );
 
-    const points = [...prePts.slice(0, -1), ...regPts.slice(0, -1), ...postPts.slice(0, -1), ...ovnPts];
+    // Preserve the 4:00 PM EST regular closing print inside the 'regular' session so Regular Only
+    // displays the exact regular close (e.g., 712.46) instead of stopping at 3:50 PM.
+    if (regPts.length > 0) {
+      regPts[regPts.length - 1]!.session = 'regular';
+    }
+    const points = [...prePts.slice(0, -1), ...regPts, ...postPts.slice(1, -1), ...ovnPts];
     return {
       symbol: quote.symbol,
       range,
@@ -749,13 +754,16 @@ export function getDemoChart(symbol: string, range: ChartRange, nowMs = DEMO_NOW
     };
   }
 
+  const startOfYearMs = Date.UTC(new Date(nowMs).getUTCFullYear(), 0, 1, 0, 0, 0, 0);
+  const ytdSpanMs = Math.max(24 * 3600_000, nowMs - startOfYearMs);
+
   // Non-equity 1D or multi-day ranges (5D..MAX)
   const rangeConfig: Record<ChartRange, { spanMs: number; count: number; drift: number; vol: number }> = {
     '1D': { spanMs: 24 * 3600_000, count: 72, drift: 0, vol: 0.0045 },
     '5D': { spanMs: 5 * 24 * 3600_000, count: 80, drift: -0.025, vol: 0.009 },
     '1M': { spanMs: 30 * 24 * 3600_000, count: 60, drift: -0.06, vol: 0.016 },
     '6M': { spanMs: 180 * 24 * 3600_000, count: 90, drift: -0.14, vol: 0.024 },
-    YTD: { spanMs: 350 * 24 * 3600_000, count: 100, drift: -0.22, vol: 0.028 },
+    YTD: { spanMs: ytdSpanMs, count: 100, drift: -0.22, vol: 0.028 },
     '1Y': { spanMs: 365 * 24 * 3600_000, count: 100, drift: -0.25, vol: 0.03 },
     '5Y': { spanMs: 5 * 365 * 24 * 3600_000, count: 110, drift: -0.52, vol: 0.045 },
     MAX: { spanMs: 10 * 365 * 24 * 3600_000, count: 120, drift: -0.68, vol: 0.055 },
