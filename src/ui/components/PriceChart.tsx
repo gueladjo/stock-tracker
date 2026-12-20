@@ -1,6 +1,10 @@
 import { useMemo, useRef, useState } from 'react';
 import { formatChartTime, formatPercent, formatPrice, formatSignedChange } from '@/domain/format';
-import { sessionShortLabel } from '@/domain/sessions';
+import {
+  computeSessionBands,
+  sessionShortLabel,
+  shouldAttributeTransitionToNextSession,
+} from '@/domain/sessions';
 import {
   CHART_RANGES,
   type AssetClass,
@@ -71,6 +75,7 @@ function buildSegments(
     return [{ session: 'regular', linePath: line, areaPath: area }];
   }
 
+  const rawPoints = plotted.map((p) => p.point);
   const segments: PathSegment[] = [];
   let segStart = 0;
 
@@ -80,9 +85,14 @@ function buildSegments(
     while (segEnd + 1 < plotted.length && plotted[segEnd + 1]!.point.session === session) {
       segEnd++;
     }
-    // Bridge seamlessly to the next point so there is no visual gap between session transitions.
-    const endIdx = Math.min(plotted.length - 1, segEnd + 1);
-    const slice = plotted.slice(segStart, endIdx + 1);
+    // Bridge seamlessly across session transitions without letting an outgoing session swallow
+    // a single stitched overnight tick (or multi-bar gap into overnight).
+    const leadFromPrev = segStart > 0 && shouldAttributeTransitionToNextSession(rawPoints, segStart);
+    const nextTakesTransition =
+      segEnd + 1 < plotted.length && shouldAttributeTransitionToNextSession(rawPoints, segEnd + 1);
+    const startIdx = leadFromPrev ? segStart - 1 : segStart;
+    const endIdx = nextTakesTransition ? segEnd : Math.min(plotted.length - 1, segEnd + 1);
+    const slice = plotted.slice(startIdx, endIdx + 1);
     if (slice.length >= 2) {
       const line = slice.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
       const first = slice[0]!;
@@ -240,7 +250,7 @@ export function PriceChart({
 
     const bands =
       showSessionView && showExtendedBands
-        ? series.sessionBands
+        ? computeSessionBands(visiblePoints)
             .filter((b) => b.session !== 'regular' && b.session !== 'continuous')
             .map((b) => {
               const x1 = Math.max(padLeft, toX(b.startTime));
@@ -265,15 +275,7 @@ export function PriceChart({
       isPositive,
       lastPoint: plotted[plotted.length - 1]!,
     };
-  }, [
-    visiblePoints,
-    activeRange,
-    effectivePrevClose,
-    series.sessionBands,
-    isEquityLike,
-    showSessionView,
-    showExtendedBands,
-  ]);
+  }, [visiblePoints, activeRange, effectivePrevClose, isEquityLike, showSessionView, showExtendedBands]);
 
   const safeHoverIdx =
     hoverIdx !== null && geometry && hoverIdx >= 0 && hoverIdx < geometry.plotted.length ? hoverIdx : null;

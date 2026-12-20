@@ -293,4 +293,44 @@ describe('Cloudflare Worker proxy', () => {
     const chartBody = (await chartRes.json()) as { code: string };
     expect(chartBody.code).toBe('NOT_FOUND');
   });
+
+  it('classifies upstream network errors and non-JSON HTML responses as HTTP 502 UPSTREAM_ERROR', async () => {
+    const networkErrFetch: typeof fetch = async () => {
+      throw new TypeError('fetch failed');
+    };
+    const chartNetRes = await handleWorkerRequest(
+      new Request('https://worker.test/api/chart?symbol=META&range=1D'),
+      { ALLOWED_ORIGINS: '*' },
+      networkErrFetch,
+    );
+    expect(chartNetRes.status).toBe(502);
+    const chartNetBody = (await chartNetRes.json()) as { code: string; detail?: string };
+    expect(chartNetBody.code).toBe('UPSTREAM_ERROR');
+    expect(chartNetBody.detail).toContain('fetch failed');
+
+    const htmlFetch: typeof fetch = async () => new Response('<html>Edge Error</html>', { status: 200 });
+    const chartHtmlRes = await handleWorkerRequest(
+      new Request('https://worker.test/api/chart?symbol=META&range=1D'),
+      { ALLOWED_ORIGINS: '*' },
+      htmlFetch,
+    );
+    expect(chartHtmlRes.status).toBe(502);
+    expect(((await chartHtmlRes.json()) as { code: string }).code).toBe('UPSTREAM_ERROR');
+
+    const searchHtmlRes = await handleWorkerRequest(
+      new Request('https://worker.test/api/search?q=META'),
+      { ALLOWED_ORIGINS: '*' },
+      htmlFetch,
+    );
+    expect(searchHtmlRes.status).toBe(502);
+    expect(((await searchHtmlRes.json()) as { code: string }).code).toBe('UPSTREAM_ERROR');
+
+    const quotesHtmlRes = await handleWorkerRequest(
+      new Request('https://worker.test/api/quotes?symbols=META'),
+      { ALLOWED_ORIGINS: '*' },
+      htmlFetch,
+    );
+    expect(quotesHtmlRes.status).toBe(502);
+    expect(((await quotesHtmlRes.json()) as { code: string }).code).toBe('UPSTREAM_ERROR');
+  });
 });

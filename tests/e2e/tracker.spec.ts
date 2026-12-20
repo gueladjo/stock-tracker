@@ -321,6 +321,9 @@ test.describe('StockTracker 24h production build', () => {
     await page.goto('/#/asset/AAPL');
     await expect(page.getByTestId('chart-loading')).toBeVisible();
     await expect(page.locator('svg.chart-svg')).toBeVisible();
+    // Stitched single overnight point renders both the OVERNIGHT 23/5 band and indigo overnight curve
+    await expect(page.locator('svg.chart-svg')).toContainText('OVERNIGHT 23/5');
+    await expect(page.locator('svg.chart-svg path[stroke="var(--color-overnight)"]').first()).toBeVisible();
 
     // Switch to Regular Only -> extended-only feed must show explicit unavailable notice
     await page.getByRole('button', { name: '24h Sessions: On' }).click();

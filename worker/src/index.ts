@@ -156,15 +156,24 @@ export async function handleWorkerRequest(
       }
       const outcome = await fetchYahooChart(symbol, rangeParam, fetchFn);
       if (!outcome.chart) {
-        const isUpstream =
-          !outcome.notFound && Boolean(outcome.upstreamError && outcome.upstreamError.includes('HTTP'));
+        if (outcome.notFound) {
+          return jsonResponse(
+            {
+              error: `Symbol ${symbol} not found`,
+              code: 'NOT_FOUND',
+              detail: outcome.upstreamError,
+            },
+            404,
+            allowOrigin,
+          );
+        }
         return jsonResponse(
           {
-            error: outcome.notFound ? `Symbol ${symbol} not found` : `Chart unavailable for ${symbol}`,
-            code: isUpstream ? 'UPSTREAM_ERROR' : 'NOT_FOUND',
-            detail: outcome.upstreamError,
+            error: `Chart unavailable for ${symbol}`,
+            code: 'UPSTREAM_ERROR',
+            detail: outcome.upstreamError ?? 'Upstream Yahoo Finance chart failed',
           },
-          isUpstream ? 502 : 404,
+          502,
           allowOrigin,
         );
       }

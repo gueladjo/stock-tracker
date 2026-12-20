@@ -106,10 +106,14 @@ Massive/Polygon, and Twelve Data REST endpoints) blocks direct browser requests 
    hardcoding after-hours. On weekends / closed windows, `resolveQuote()` sets `activeSession: 'closed'`
    while preserving the last trade's price and session label. When Yahoo reports HTTP `404` / `Not Found`
    for unknown symbols, `/api/quotes` returns `200 { quotes: [] }` and `/api/chart` returns HTTP `404`
-   (`code: 'NOT_FOUND'`); upstream outages/rate limits return HTTP `502` (`code: 'UPSTREAM_ERROR'`).
+   (`code: 'NOT_FOUND'`); upstream network failures, non-JSON responses, outages, or rate limits return
+   HTTP `502` (`code: 'UPSTREAM_ERROR'`). The browser client chunks `/api/quotes` requests into batches
+   of at most 40 symbols so larger watchlists never truncate silently.
 2. **Charts**: Queries `v8/finance/chart/{symbol}` with `includePrePost=true` on `1D`/`5D`. On `1D`
    equity/ETF charts, if the quote endpoint reports a newer `overnightPrice` timestamp than the last
-   chart bar, that overnight tick is appended to the series so the 24h chart plots overnight action.
+   chart bar, that overnight tick is appended to the series, and `computeSessionBands()` / `PriceChart`
+   attribute the post-to-overnight transition to the `overnight` band and curve so stitched overnight
+   action renders visibly.
 3. **CORS allowlist & exception safety**: Controlled by `ALLOWED_ORIGINS` in `worker/wrangler.toml`
    (comma-separated origins or `*`). Disallowed origins receive HTTP `403`. Unexpected Worker runtime
    exceptions are caught at the top level and returned as JSON `500` with CORS headers so the browser

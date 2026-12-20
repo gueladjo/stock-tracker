@@ -55,7 +55,7 @@ describe('US 23/5 and multi-asset trading sessions', () => {
     expect(classifyTradingSession(weekdayNightUtc, 'index')).toBe('closed');
   });
 
-  it('merges contiguous session points into bands', () => {
+  it('merges contiguous session points into bands and gives stitched overnight ticks visible width', () => {
     const points: ChartPoint[] = [
       { timestamp: 100, price: 10, session: 'pre' },
       { timestamp: 200, price: 11, session: 'pre' },
@@ -66,8 +66,35 @@ describe('US 23/5 and multi-asset trading sessions', () => {
     const bands = computeSessionBands(points);
     expect(bands).toEqual([
       { session: 'pre', startTime: 100, endTime: 300 },
-      { session: 'regular', startTime: 300, endTime: 500 },
-      { session: 'overnight', startTime: 500, endTime: 500 },
+      { session: 'regular', startTime: 300, endTime: 400 },
+      { session: 'overnight', startTime: 400, endTime: 500 },
+    ]);
+
+    // Live Yahoo 1D feed: post bars end at 19:55 ET and overnight ticks arrive hours later
+    const post1 = Date.parse('2026-12-17T21:00:00Z');
+    const post2 = Date.parse('2026-12-18T00:55:00Z');
+    const ovn1 = Date.parse('2026-12-18T04:20:00Z');
+    const ovn2 = Date.parse('2026-12-18T04:30:00Z');
+    expect(
+      computeSessionBands([
+        { timestamp: post1, price: 713, session: 'post' },
+        { timestamp: post2, price: 715, session: 'post' },
+        { timestamp: ovn1, price: 718.4, session: 'overnight' },
+      ]),
+    ).toEqual([
+      { session: 'post', startTime: post1, endTime: post2 },
+      { session: 'overnight', startTime: post2, endTime: ovn1 },
+    ]);
+    expect(
+      computeSessionBands([
+        { timestamp: post1, price: 713, session: 'post' },
+        { timestamp: post2, price: 715, session: 'post' },
+        { timestamp: ovn1, price: 718.4, session: 'overnight' },
+        { timestamp: ovn2, price: 718.9, session: 'overnight' },
+      ]),
+    ).toEqual([
+      { session: 'post', startTime: post1, endTime: post2 },
+      { session: 'overnight', startTime: post2, endTime: ovn2 },
     ]);
   });
 

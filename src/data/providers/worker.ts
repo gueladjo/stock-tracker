@@ -12,6 +12,7 @@ import type {
 } from '@/domain/types';
 
 export const DEFAULT_WORKER_TIMEOUT_MS = 10_000;
+export const WORKER_QUOTES_BATCH_SIZE = 40;
 
 export type WorkerErrorCode =
   | 'NETWORK_OR_CORS'
@@ -271,23 +272,33 @@ export async function fetchWorkerQuotes(
   if (cleaned.length === 0) return {};
 
   const base = cleanBaseUrl(workerUrl);
-  const body = await fetchWorkerJson<{ quotes?: WorkerQuotePayload[]; error?: string }>(
-    `${base}/api/quotes?symbols=${encodeURIComponent(cleaned.join(','))}`,
-    'quotes endpoint',
-    fetchFn,
-    timeoutMs,
-  );
-  if (!Array.isArray(body.quotes)) {
-    throw new WorkerRequestError({
-      code: 'INVALID_RESPONSE',
-      title: 'Malformed Worker quotes response',
-      message: body.error ?? 'Worker response is missing a `quotes` array.',
-      hint: 'Redeploy the latest `worker/` code with `npx wrangler deploy`.',
-    });
+  const batches: string[][] = [];
+  for (let i = 0; i < cleaned.length; i += WORKER_QUOTES_BATCH_SIZE) {
+    batches.push(cleaned.slice(i, i + WORKER_QUOTES_BATCH_SIZE));
   }
 
+  const responses = await Promise.all(
+    batches.map(async (batch) => {
+      const body = await fetchWorkerJson<{ quotes?: WorkerQuotePayload[]; error?: string }>(
+        `${base}/api/quotes?symbols=${encodeURIComponent(batch.join(','))}`,
+        'quotes endpoint',
+        fetchFn,
+        timeoutMs,
+      );
+      if (!Array.isArray(body.quotes)) {
+        throw new WorkerRequestError({
+          code: 'INVALID_RESPONSE',
+          title: 'Malformed Worker quotes response',
+          message: body.error ?? 'Worker response is missing a `quotes` array.',
+          hint: 'Redeploy the latest `worker/` code with `npx wrangler deploy`.',
+        });
+      }
+      return body.quotes;
+    }),
+  );
+
   const out: Record<string, Quote> = {};
-  for (const item of body.quotes) {
+  for (const item of responses.flat()) {
     if (!item || typeof item.symbol !== 'string' || typeof item.regularPrice !== 'number') continue;
     const symbol = normalizeSymbol(item.symbol);
     const fallback = fallbackTradableInfo(symbol);

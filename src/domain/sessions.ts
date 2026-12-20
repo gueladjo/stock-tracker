@@ -165,6 +165,30 @@ export function assetClassLabel(assetClass: AssetClass, supports24h: boolean): s
   }
 }
 
+/** Threshold above which a jump into overnight (e.g., 19:55 post -> 23:20 stitched overnight) attributes the gap to overnight. */
+const OVERNIGHT_LEAD_GAP_MS = 20 * 60_000;
+
+/**
+ * Determine whether the transition interval `[prevPt, nextPt]` belongs to the incoming session run
+ * rather than extending the outgoing session (single-point trailing/isolated runs, or a multi-bar
+ * gap jumping from after-hours into a stitched overnight tick).
+ */
+export function shouldAttributeTransitionToNextSession(
+  points: readonly ChartPoint[],
+  nextStartIdx: number,
+): boolean {
+  if (nextStartIdx <= 0 || nextStartIdx >= points.length) return false;
+  const prev = points[nextStartIdx - 1]!;
+  const next = points[nextStartIdx]!;
+  const isNextSinglePoint =
+    nextStartIdx + 1 >= points.length || points[nextStartIdx + 1]!.session !== next.session;
+  if (isNextSinglePoint) return true;
+  if (next.session === 'overnight' && next.timestamp - prev.timestamp > OVERNIGHT_LEAD_GAP_MS) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Merge consecutive chart points sharing the same session into contiguous background bands.
  */
@@ -182,11 +206,14 @@ export function computeSessionBands(points: readonly ChartPoint[]): SessionBand[
     if (pt.session === current.session) {
       current.endTime = pt.timestamp;
     } else {
-      current.endTime = pt.timestamp;
+      const prev = points[i - 1]!;
+      const leadIntoNext = shouldAttributeTransitionToNextSession(points, i);
+      const boundaryTime = leadIntoNext ? prev.timestamp : pt.timestamp;
+      current.endTime = boundaryTime;
       bands.push(current);
       current = {
         session: pt.session,
-        startTime: pt.timestamp,
+        startTime: boundaryTime,
         endTime: pt.timestamp,
       };
     }

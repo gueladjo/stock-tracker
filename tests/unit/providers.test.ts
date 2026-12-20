@@ -331,4 +331,37 @@ describe('market data providers and orchestrator', () => {
     expect(notFoundChart.series.points).toEqual([]);
     expect(notFoundChart.issue?.code).toBe('NOT_FOUND');
   });
+
+  it('chunks Worker quote requests into batches of 40 so large watchlists never drop symbols', async () => {
+    const requestedBatches: string[][] = [];
+    const batchedFetch: typeof fetch = async (input) => {
+      const url = new URL(String(input));
+      const syms = (url.searchParams.get('symbols') ?? '').split(',').filter(Boolean);
+      requestedBatches.push(syms);
+      return mockJsonResponse({
+        quotes: syms.slice(0, 40).map((symbol, idx) => ({
+          symbol,
+          name: `${symbol} Corp`,
+          exchange: 'NASDAQ',
+          currency: 'USD',
+          assetClass: 'equity',
+          supports24h: true,
+          regularPrice: 100 + idx,
+          regularTime: DEMO_NOW_MS,
+          previousClose: 99 + idx,
+        })),
+      });
+    };
+
+    const symbols = Array.from({ length: 55 }, (_, i) => `SYM${i + 1}`);
+    const settings = { ...defaultSettings('https://proxy.example.workers.dev'), dataMode: 'worker' as const };
+    const res = await loadQuotes(symbols, settings, batchedFetch);
+
+    expect(requestedBatches.length).toBe(2);
+    expect(requestedBatches[0]?.length).toBe(40);
+    expect(requestedBatches[1]?.length).toBe(15);
+    expect(Object.keys(res.quotes).length).toBe(55);
+    expect(res.unavailableSymbols).toEqual([]);
+    expect(res.issue).toBeUndefined();
+  });
 });

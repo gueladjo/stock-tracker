@@ -137,6 +137,17 @@ function num(v: unknown): number | undefined {
   return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
 }
 
+async function parseJsonBody<T>(
+  res: Response,
+  context: string,
+): Promise<{ ok: true; data: T } | { ok: false; error: string }> {
+  try {
+    return { ok: true, data: (await res.json()) as T };
+  } catch {
+    return { ok: false, error: `${context} returned invalid JSON` };
+  }
+}
+
 export function normalizeYahooQuoteRecord(
   raw: Record<string, unknown>,
   nowMs = Date.now(),
@@ -311,7 +322,7 @@ async function fetchQuoteFromChartFallback(
   if (!res.ok) {
     return { quote: null, error: `Yahoo Finance returned HTTP ${res.status}` };
   }
-  const body = (await res.json()) as {
+  const parsed = await parseJsonBody<{
     chart?: {
       error?: { description?: string; code?: string };
       result?: Array<{
@@ -320,7 +331,11 @@ async function fetchQuoteFromChartFallback(
         indicators?: { quote?: Array<{ close?: (number | null)[] }> };
       }>;
     };
-  };
+  }>(res, 'Yahoo Finance chart fallback');
+  if (!parsed.ok) {
+    return { quote: null, error: parsed.error };
+  }
+  const body = parsed.data;
   if (body.chart?.error) {
     const code = (body.chart.error.code ?? '').toLowerCase();
     return {
@@ -445,15 +460,19 @@ export async function fetchYahooQuotes(
         },
       });
       if (res.ok) {
-        const body = (await res.json()) as {
+        const parsed = await parseJsonBody<{
           quoteResponse?: { result?: Record<string, unknown>[] };
-        };
-        const results = body.quoteResponse?.result ?? [];
-        const normalized = results
-          .map((item) => normalizeYahooQuoteRecord(item, nowMs))
-          .filter((item): item is NormalizedWorkerQuote => item !== null);
-        if (normalized.length > 0) return { quotes: normalized };
-        lastError = 'Yahoo v7 quote endpoint returned no results';
+        }>(res, 'Yahoo v7 quote endpoint');
+        if (parsed.ok) {
+          const results = parsed.data.quoteResponse?.result ?? [];
+          const normalized = results
+            .map((item) => normalizeYahooQuoteRecord(item, nowMs))
+            .filter((item): item is NormalizedWorkerQuote => item !== null);
+          if (normalized.length > 0) return { quotes: normalized };
+          lastError = 'Yahoo v7 quote endpoint returned no results';
+        } else {
+          lastError = parsed.error;
+        }
       } else {
         lastError = `Yahoo v7 quote endpoint returned HTTP ${res.status}`;
         if (res.status === 401 || res.status === 403) {
@@ -527,7 +546,7 @@ export async function fetchYahooChart(
     return { chart: null, upstreamError: `Yahoo Finance chart returned HTTP ${res.status}` };
   }
 
-  const body = (await res.json()) as {
+  const parsed = await parseJsonBody<{
     chart?: {
       error?: { description?: string; code?: string };
       result?: Array<{
@@ -536,7 +555,11 @@ export async function fetchYahooChart(
         indicators?: { quote?: Array<{ close?: (number | null)[]; volume?: (number | null)[] }> };
       }>;
     };
-  };
+  }>(res, 'Yahoo Finance chart');
+  if (!parsed.ok) {
+    return { chart: null, upstreamError: parsed.error };
+  }
+  const body = parsed.data;
   if (body.chart?.error) {
     const code = (body.chart.error.code ?? '').toLowerCase();
     return {
@@ -621,9 +644,13 @@ export async function fetchYahooSearch(
     };
   }
 
-  const body = (await res.json()) as {
+  const parsed = await parseJsonBody<{
     quotes?: Array<Record<string, unknown>>;
-  };
+  }>(res, 'Yahoo Finance search');
+  if (!parsed.ok) {
+    return { results: [], upstreamError: parsed.error };
+  }
+  const body = parsed.data;
   const items = body.quotes ?? [];
   const allowedTypes = new Set(['EQUITY', 'ETF', 'CRYPTOCURRENCY', 'INDEX', 'CURRENCY', 'FUTURE']);
 
