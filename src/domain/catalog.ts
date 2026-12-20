@@ -276,7 +276,16 @@ export const TRADABLES_CATALOG: readonly TradableInfo[] = [
     assetClass: 'commodity',
     currency: 'USD',
     supports24h: true,
-    related: ['GLD', 'SI=F', 'CL=F', 'BTC-USD', 'EURUSD=X'],
+    related: ['GLD', 'SI=F', 'BZ=F', 'CL=F', 'BTC-USD', 'EURUSD=X'],
+  },
+  {
+    symbol: 'BZ=F',
+    name: 'Brent Crude Oil Futures',
+    exchange: 'ICE',
+    assetClass: 'commodity',
+    currency: 'USD',
+    supports24h: true,
+    related: ['CL=F', 'GC=F', 'SI=F', 'EURUSD=X', 'SPY'],
   },
   {
     symbol: 'CL=F',
@@ -285,7 +294,7 @@ export const TRADABLES_CATALOG: readonly TradableInfo[] = [
     assetClass: 'commodity',
     currency: 'USD',
     supports24h: true,
-    related: ['GC=F', 'SI=F', 'SPY', 'USDJPY=X'],
+    related: ['BZ=F', 'GC=F', 'SI=F', 'SPY', 'USDJPY=X'],
   },
   {
     symbol: 'SI=F',
@@ -324,6 +333,7 @@ export const DEFAULT_WATCHLIST_SYMBOLS: readonly string[] = [
   'AMZN',
   'SPY',
   'BTC-USD',
+  'BZ=F',
   'GC=F',
 ];
 

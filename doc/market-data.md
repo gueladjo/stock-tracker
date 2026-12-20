@@ -45,9 +45,9 @@ Implemented in `src/data/providers/demo.ts`.
 
 - Fixed reference clock `DEMO_NOW_MS = 2026-12-18T04:20:00Z` (Thursday Dec 17, 2026, 11:20 PM EST —
   inside the live US 23/5 Overnight Blue Ocean session).
-- Provides curated realistic data for 34 catalog tradables (including `META`, `NVDA`, `AAPL`, `MSFT`,
-  `AMZN`, `SPY`, `BTC-USD`, `GC=F`, `EURUSD=X`, `^GSPC`) and deterministic FNV-1a / xorshift synthesis
-  for any arbitrary custom ticker.
+- Provides curated realistic data for 35 catalog tradables (including `META`, `NVDA`, `AAPL`, `MSFT`,
+  `AMZN`, `SPY`, `BTC-USD`, `BZ=F`, `GC=F`, `EURUSD=X`, `^GSPC`) and deterministic FNV-1a / xorshift
+  synthesis for any arbitrary custom ticker.
 - Makes **zero network requests**.
 
 ### 2. `browser-direct` (Live 24/7 Crypto + Demo Fallback)

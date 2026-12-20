@@ -41,6 +41,7 @@ describe('formatters and catalog', () => {
 
     const results = searchCatalog('meta');
     expect(results[0]?.symbol).toBe('META');
+    expect(searchCatalog('brent')[0]?.symbol).toBe('BZ=F');
     expect(getRelatedSymbols('META').slice(0, 4)).toEqual(['AMZN', 'MSFT', 'NVDA', 'AAPL']);
 
     const custom = fallbackTradableInfo('avgo');
