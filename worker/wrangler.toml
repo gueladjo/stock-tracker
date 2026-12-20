@@ -1,0 +1,7 @@
+name = "stock-tracker-24h-proxy"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+[vars]
+# Comma-separated list of allowed origins, or "*" for open access (recommended to restrict to your GitHub Pages origin, e.g. "https://<user>.github.io").
+ALLOWED_ORIGINS = "*"

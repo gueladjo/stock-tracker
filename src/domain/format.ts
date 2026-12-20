@@ -1,0 +1,144 @@
+import type { AssetClass, ChartRange, TimezoneMode } from './types';
+
+/**
+ * Determine sensible decimal precision for a price given its asset class and magnitude.
+ */
+export function priceDecimals(price: number, assetClass: AssetClass): number {
+  const abs = Math.abs(price);
+  if (assetClass === 'fx') return abs < 10 ? 4 : 2;
+  if (assetClass === 'crypto') {
+    if (abs >= 100) return 2;
+    if (abs >= 1) return 3;
+    return 4;
+  }
+  return abs > 0 && abs < 1 ? 4 : 2;
+}
+
+export function formatPrice(price: number | undefined, assetClass: AssetClass = 'equity'): string {
+  if (price === undefined || !Number.isFinite(price)) return '—';
+  const decimals = priceDecimals(price, assetClass);
+  return price.toLocaleString('en-US', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  });
+}
+
+export function formatSignedChange(change: number | undefined, assetClass: AssetClass = 'equity'): string {
+  if (change === undefined || !Number.isFinite(change)) return '—';
+  const decimals = priceDecimals(Math.abs(change) < 1 ? 1 : Math.abs(change), assetClass);
+  const absFormatted = Math.abs(change).toLocaleString('en-US', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  });
+  if (change > 0) return `+${absFormatted}`;
+  if (change < 0) return `-${absFormatted}`;
+  return absFormatted;
+}
+
+export function formatPercent(percent: number | undefined, options: { signed?: boolean } = {}): string {
+  if (percent === undefined || !Number.isFinite(percent)) return '—';
+  const abs = Math.abs(percent).toFixed(2);
+  if (options.signed) {
+    if (percent > 0) return `+${abs}%`;
+    if (percent < 0) return `-${abs}%`;
+  }
+  return `${abs}%`;
+}
+
+export function formatCompactNumber(value: number | undefined): string {
+  if (value === undefined || !Number.isFinite(value)) return '—';
+  const abs = Math.abs(value);
+  if (abs >= 1e12) return `${(value / 1e12).toFixed(2)}T`;
+  if (abs >= 1e9) return `${(value / 1e9).toFixed(2)}B`;
+  if (abs >= 1e6) return `${(value / 1e6).toFixed(2)}M`;
+  if (abs >= 1e3) return `${(value / 1e3).toFixed(1)}K`;
+  return value.toLocaleString('en-US', { maximumFractionDigits: 2 });
+}
+
+export function formatRatio(value: number | undefined): string {
+  if (value === undefined || !Number.isFinite(value) || value <= 0) return '—';
+  return value.toFixed(2);
+}
+
+export function formatDividendYield(yieldPercent: number | undefined): string {
+  if (yieldPercent === undefined || !Number.isFinite(yieldPercent) || yieldPercent <= 0) return '—';
+  return `${yieldPercent.toFixed(2)}%`;
+}
+
+export function formatTimestamp(timestampMs: number, tzMode: TimezoneMode = 'et'): string {
+  const timeZone = tzMode === 'et' ? 'America/New_York' : undefined;
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    timeZoneName: 'short',
+  }).format(new Date(timestampMs));
+}
+
+export function formatChartTime(timestampMs: number, range: ChartRange, tzMode: TimezoneMode = 'et'): string {
+  const timeZone = tzMode === 'et' ? 'America/New_York' : undefined;
+  if (range === '1D') {
+    return new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      hour: 'numeric',
+      minute: '2-digit',
+    }).format(new Date(timestampMs));
+  }
+  if (range === '5D') {
+    return new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+    }).format(new Date(timestampMs));
+  }
+  if (range === '5Y' || range === 'MAX') {
+    return new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      month: 'short',
+      year: 'numeric',
+    }).format(new Date(timestampMs));
+  }
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    month: 'short',
+    day: 'numeric',
+  }).format(new Date(timestampMs));
+}
+
+export function formatRelativeAge(timestampMs: number, nowMs: number): string {
+  const diffSec = Math.max(0, Math.floor((nowMs - timestampMs) / 1000));
+  if (diffSec < 15) return 'Just now';
+  if (diffSec < 60) return `${diffSec}s ago`;
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  return `${Math.floor(diffHr / 24)}d ago`;
+}
+
+const BADGE_PALETTE = [
+  '#1a73e8',
+  '#137333',
+  '#7c3aed',
+  '#d93025',
+  '#e37400',
+  '#007b83',
+  '#c5221f',
+  '#3949ab',
+] as const;
+
+export function symbolBadgeColor(symbol: string): string {
+  let hash = 0;
+  for (let i = 0; i < symbol.length; i++) {
+    hash = (hash * 31 + symbol.charCodeAt(i)) >>> 0;
+  }
+  return BADGE_PALETTE[hash % BADGE_PALETTE.length]!;
+}
+
+export function symbolMonogram(symbol: string): string {
+  const cleaned = symbol.replace(/^\^/, '').replace(/-USD$|=F$|=X$/i, '');
+  return cleaned.slice(0, 4).toUpperCase();
+}

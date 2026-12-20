@@ -1,0 +1,290 @@
+import { DEFAULT_WATCHLIST_SYMBOLS, fallbackTradableInfo, normalizeSymbol } from '@/domain/catalog';
+import type {
+  AppSettings,
+  AssetClass,
+  DataMode,
+  PersistedState,
+  Quote,
+  ThemeMode,
+  TimezoneMode,
+  TradableInfo,
+  WatchlistItem,
+} from '@/domain/types';
+
+export const STORAGE_KEY = 'stock-tracker:v1';
+export const ROLLBACK_KEY = 'stock-tracker:rollback:v1';
+
+export interface StorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+const VALID_DATA_MODES: readonly DataMode[] = ['worker', 'browser-direct', 'demo'];
+const VALID_THEMES: readonly ThemeMode[] = ['light', 'dark', 'system'];
+const VALID_TZ_MODES: readonly TimezoneMode[] = ['et', 'local'];
+const VALID_ASSET_CLASSES: readonly AssetClass[] = ['equity', 'etf', 'crypto', 'index', 'fx', 'commodity'];
+
+export function defaultSettings(buildWorkerUrl = ''): AppSettings {
+  const cleaned = sanitizeWorkerUrl(buildWorkerUrl);
+  return {
+    dataMode: cleaned ? 'worker' : 'demo',
+    workerUrl: cleaned,
+    refreshSeconds: 30,
+    theme: 'light',
+    showExtendedBands: true,
+    timezoneMode: 'et',
+  };
+}
+
+export function defaultWatchlist(nowMs = 1_766_180_000_000): WatchlistItem[] {
+  return DEFAULT_WATCHLIST_SYMBOLS.map((sym, index) => {
+    const info = fallbackTradableInfo(sym);
+    return {
+      symbol: info.symbol,
+      name: info.name,
+      exchange: info.exchange,
+      assetClass: info.assetClass,
+      currency: info.currency,
+      supports24h: info.supports24h,
+      addedAt: nowMs + index,
+    };
+  });
+}
+
+export function createDefaultState(buildWorkerUrl = ''): PersistedState {
+  const watchlist = defaultWatchlist();
+  return {
+    version: 1,
+    watchlist,
+    settings: defaultSettings(buildWorkerUrl),
+    selectedSymbol: watchlist[0]?.symbol ?? 'META',
+    cachedQuotes: {},
+  };
+}
+
+export function sanitizeWorkerUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '';
+    return parsed.toString().replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+
+export function normalizeSettings(input: unknown, buildWorkerUrl = ''): AppSettings {
+  const defaults = defaultSettings(buildWorkerUrl);
+  if (!input || typeof input !== 'object') return defaults;
+  const obj = input as Record<string, unknown>;
+
+  const workerUrl = typeof obj.workerUrl === 'string' ? sanitizeWorkerUrl(obj.workerUrl) : defaults.workerUrl;
+  const rawMode = obj.dataMode;
+  let dataMode: DataMode =
+    typeof rawMode === 'string' && (VALID_DATA_MODES as readonly string[]).includes(rawMode)
+      ? (rawMode as DataMode)
+      : defaults.dataMode;
+  if (dataMode === 'worker' && !workerUrl) {
+    dataMode = 'demo';
+  }
+
+  const refreshRaw = typeof obj.refreshSeconds === 'number' ? obj.refreshSeconds : defaults.refreshSeconds;
+  const refreshSeconds = Number.isFinite(refreshRaw)
+    ? Math.max(0, Math.min(3600, Math.round(refreshRaw)))
+    : defaults.refreshSeconds;
+
+  const theme: ThemeMode =
+    typeof obj.theme === 'string' && (VALID_THEMES as readonly string[]).includes(obj.theme)
+      ? (obj.theme as ThemeMode)
+      : defaults.theme;
+
+  const timezoneMode: TimezoneMode =
+    typeof obj.timezoneMode === 'string' && (VALID_TZ_MODES as readonly string[]).includes(obj.timezoneMode)
+      ? (obj.timezoneMode as TimezoneMode)
+      : defaults.timezoneMode;
+
+  const showExtendedBands =
+    typeof obj.showExtendedBands === 'boolean' ? obj.showExtendedBands : defaults.showExtendedBands;
+
+  return {
+    dataMode,
+    workerUrl,
+    refreshSeconds,
+    theme,
+    showExtendedBands,
+    timezoneMode,
+  };
+}
+
+export function normalizeWatchlist(input: unknown): WatchlistItem[] {
+  if (!Array.isArray(input)) return defaultWatchlist();
+  const seen = new Set<string>();
+  const out: WatchlistItem[] = [];
+
+  for (const item of input) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    if (typeof obj.symbol !== 'string') continue;
+    const symbol = normalizeSymbol(obj.symbol);
+    if (!symbol || seen.has(symbol)) continue;
+    seen.add(symbol);
+
+    const fallback = fallbackTradableInfo(symbol);
+    const assetClass: AssetClass =
+      typeof obj.assetClass === 'string' &&
+      (VALID_ASSET_CLASSES as readonly string[]).includes(obj.assetClass)
+        ? (obj.assetClass as AssetClass)
+        : fallback.assetClass;
+
+    out.push({
+      symbol,
+      name: typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim() : fallback.name,
+      exchange:
+        typeof obj.exchange === 'string' && obj.exchange.trim() ? obj.exchange.trim() : fallback.exchange,
+      assetClass,
+      currency:
+        typeof obj.currency === 'string' && obj.currency.trim() ? obj.currency.trim() : fallback.currency,
+      supports24h: typeof obj.supports24h === 'boolean' ? obj.supports24h : fallback.supports24h,
+      addedAt: typeof obj.addedAt === 'number' && Number.isFinite(obj.addedAt) ? obj.addedAt : Date.now(),
+    });
+  }
+
+  return out;
+}
+
+function normalizeCachedQuotes(input: unknown): Record<string, Quote> {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return {};
+  const out: Record<string, Quote> = {};
+  for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
+    if (!value || typeof value !== 'object') continue;
+    const q = value as Partial<Quote>;
+    if (
+      typeof q.symbol === 'string' &&
+      typeof q.livePrice === 'number' &&
+      Number.isFinite(q.livePrice) &&
+      typeof q.regularPrice === 'number' &&
+      Number.isFinite(q.regularPrice)
+    ) {
+      out[normalizeSymbol(key)] = { ...(q as Quote), cached: true };
+    }
+  }
+  return out;
+}
+
+export function loadState(storage: StorageLike, buildWorkerUrl = ''): PersistedState {
+  const raw = storage.getItem(STORAGE_KEY);
+  if (!raw) return createDefaultState(buildWorkerUrl);
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return createDefaultState(buildWorkerUrl);
+    const watchlist = normalizeWatchlist(parsed.watchlist);
+    const settings = normalizeSettings(parsed.settings, buildWorkerUrl);
+    const selectedSymbol =
+      typeof parsed.selectedSymbol === 'string' && normalizeSymbol(parsed.selectedSymbol)
+        ? normalizeSymbol(parsed.selectedSymbol)
+        : (watchlist[0]?.symbol ?? 'META');
+    const cachedQuotes = normalizeCachedQuotes(parsed.cachedQuotes);
+    return {
+      version: 1,
+      watchlist,
+      settings,
+      selectedSymbol,
+      cachedQuotes,
+    };
+  } catch {
+    return createDefaultState(buildWorkerUrl);
+  }
+}
+
+export function saveState(storage: StorageLike, state: PersistedState): void {
+  try {
+    storage.setItem(STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // QuotaExceededError or restricted storage: fail silently rather than crashing the UI.
+  }
+}
+
+export function saveRollbackSnapshot(storage: StorageLike, state: PersistedState): void {
+  try {
+    const snapshot = {
+      savedAt: Date.now(),
+      state: { ...state, cachedQuotes: {} },
+    };
+    storage.setItem(ROLLBACK_KEY, JSON.stringify(snapshot));
+  } catch {
+    // Best-effort safety net.
+  }
+}
+
+export function loadRollbackSnapshot(
+  storage: StorageLike,
+  buildWorkerUrl = '',
+): { savedAt: number; state: PersistedState } | null {
+  const raw = storage.getItem(ROLLBACK_KEY);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as { savedAt?: unknown; state?: unknown };
+    if (typeof parsed.savedAt !== 'number' || !parsed.state || typeof parsed.state !== 'object') return null;
+    const obj = parsed.state as Record<string, unknown>;
+    return {
+      savedAt: parsed.savedAt,
+      state: {
+        version: 1,
+        watchlist: normalizeWatchlist(obj.watchlist),
+        settings: normalizeSettings(obj.settings, buildWorkerUrl),
+        selectedSymbol:
+          typeof obj.selectedSymbol === 'string' && normalizeSymbol(obj.selectedSymbol)
+            ? normalizeSymbol(obj.selectedSymbol)
+            : 'META',
+        cachedQuotes: {},
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function addToWatchlist(
+  watchlist: readonly WatchlistItem[],
+  info: TradableInfo,
+  nowMs = Date.now(),
+): WatchlistItem[] {
+  const symbol = normalizeSymbol(info.symbol);
+  if (!symbol || watchlist.some((item) => item.symbol === symbol)) return [...watchlist];
+  return [
+    ...watchlist,
+    {
+      symbol,
+      name: info.name,
+      exchange: info.exchange,
+      assetClass: info.assetClass,
+      currency: info.currency,
+      supports24h: info.supports24h,
+      addedAt: nowMs,
+    },
+  ];
+}
+
+export function removeFromWatchlist(watchlist: readonly WatchlistItem[], symbol: string): WatchlistItem[] {
+  const target = normalizeSymbol(symbol);
+  return watchlist.filter((item) => item.symbol !== target);
+}
+
+export function moveWatchlistItem(
+  watchlist: readonly WatchlistItem[],
+  symbol: string,
+  direction: 'up' | 'down',
+): WatchlistItem[] {
+  const target = normalizeSymbol(symbol);
+  const idx = watchlist.findIndex((item) => item.symbol === target);
+  if (idx === -1) return [...watchlist];
+  const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
+  if (swapIdx < 0 || swapIdx >= watchlist.length) return [...watchlist];
+  const next = [...watchlist];
+  const current = next[idx]!;
+  next[idx] = next[swapIdx]!;
+  next[swapIdx] = current;
+  return next;
+}
