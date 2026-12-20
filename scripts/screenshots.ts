@@ -18,7 +18,10 @@ mkdirSync(OUT, { recursive: true });
 const pwEnv = await ensurePlaywright({ install: true });
 Object.assign(process.env, pwEnv);
 
-execFileSync('npx', ['vite', 'build', '--outDir', DIST], { stdio: 'inherit' });
+execFileSync('npx', ['vite', 'build', '--outDir', DIST], {
+  stdio: 'inherit',
+  env: { ...process.env, VITE_WORKER_URL: '' },
+});
 const preview = spawn(
   'npx',
   ['vite', 'preview', '--outDir', DIST, '--host', '127.0.0.1', '--port', String(PORT), '--strictPort'],

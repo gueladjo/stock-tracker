@@ -24,5 +24,7 @@ export default defineConfig({
     url: 'http://127.0.0.1:4173/',
     reuseExistingServer: false,
     timeout: 180_000,
+    // Keep E2E isolated in deterministic Demo mode even when .env.local sets VITE_WORKER_URL.
+    env: { VITE_WORKER_URL: '' },
   },
 });
