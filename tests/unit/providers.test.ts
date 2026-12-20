@@ -27,6 +27,10 @@ describe('market data providers and orchestrator', () => {
     expect(sessions.has('post')).toBe(true);
     expect(sessions.has('overnight')).toBe(true);
     expect(chart.points[chart.points.length - 1]?.price).toBe(718.4);
+
+    // Regular session must include the 4:00 PM EST closing print (712.46)
+    const regularPts = chart.points.filter((p) => p.session === 'regular');
+    expect(regularPts[regularPts.length - 1]?.price).toBe(712.46);
   });
 
   it('parses Kraken direct browser crypto ticker and OHLC responses', async () => {
@@ -66,6 +70,87 @@ describe('market data providers and orchestrator', () => {
     const chart = await fetchKrakenChart('BTC-USD', '1D', mockFetch, DEMO_NOW_MS);
     expect(chart.points.length).toBe(2);
     expect(chart.points[1]?.price).toBe(102500.5);
+  });
+
+  it('never assigns another coin price when Kraken omits a pair in a multi-pair batch', async () => {
+    const partialKrakenFetch: typeof fetch = async () =>
+      mockJsonResponse({
+        error: [],
+        result: {
+          XXBTZUSD: {
+            c: ['55000.00', '0.1'],
+            o: '54000.00',
+            h: ['56000.00', '56000.00'],
+            l: ['53500.00', '53500.00'],
+            v: ['10', '20'],
+          },
+        },
+      });
+
+    const directQuotes = await fetchKrakenQuotes(['BTC-USD', 'ETH-USD'], partialKrakenFetch, DEMO_NOW_MS);
+    expect(directQuotes['BTC-USD']?.livePrice).toBe(55000);
+    expect(directQuotes['ETH-USD']).toBeUndefined();
+
+    const settings = { ...defaultSettings(), dataMode: 'browser-direct' as const };
+    const result = await loadQuotes(['BTC-USD', 'ETH-USD'], settings, partialKrakenFetch);
+    expect(result.quotes['BTC-USD']?.livePrice).toBe(55000);
+    expect(result.quotes['ETH-USD']?.livePrice).not.toBe(55000);
+    expect(result.quotes['ETH-USD']?.source).toBe('demo');
+    expect(result.freshLiveQuotes['ETH-USD']).toBeUndefined();
+    expect(result.issue?.severity).toBe('warning');
+    expect(result.issue?.message).toContain('ETH-USD');
+  });
+
+  it('calculates YTD from January 1 of the current year for Kraken and Demo', async () => {
+    const march10 = Date.parse('2026-03-10T12:00:00Z');
+    const jan1Sec = Math.floor(Date.parse('2026-01-01T00:00:00Z') / 1000);
+    let requestedUrl = '';
+
+    const mockFetch: typeof fetch = async (input) => {
+      requestedUrl = String(input);
+      return mockJsonResponse({
+        error: [],
+        result: {
+          XXBTZUSD: [
+            [jan1Sec - 86400, '90000', '91000', '89000', '90500', '90200', '10', 20], // prior year (must be filtered)
+            [jan1Sec, '90500', '92000', '90000', '91500', '91000', '12', 30],
+            [jan1Sec + 86400 * 30, '91500', '95000', '91000', '94000', '93000', '15', 40],
+          ],
+          last: jan1Sec + 86400 * 30,
+        },
+      });
+    };
+
+    const krakenYtd = await fetchKrakenChart('BTC-USD', 'YTD', mockFetch, march10);
+    expect(requestedUrl).toContain(`since=${jan1Sec}`);
+    expect(krakenYtd.points.length).toBe(2);
+    expect(krakenYtd.points[0]?.timestamp).toBe(jan1Sec * 1000);
+
+    const demoYtd = getDemoChart('BTC-USD', 'YTD', march10);
+    expect(demoYtd.points[0]?.timestamp).toBe(Date.parse('2026-01-01T00:00:00Z'));
+  });
+
+  it('preserves cached live quotes when offline or Worker fails instead of overwriting with samples', async () => {
+    const cachedAapl = {
+      ...getDemoQuote('AAPL', DEMO_NOW_MS),
+      livePrice: 120.0,
+      regularPrice: 120.0,
+      source: 'worker' as const,
+      cached: true,
+    };
+    const offlineFetch: typeof fetch = async () => {
+      throw new TypeError('Failed to fetch');
+    };
+    const settings = { ...defaultSettings('https://proxy.example.workers.dev'), dataMode: 'worker' as const };
+
+    const res = await loadQuotes(['AAPL', 'META'], settings, offlineFetch, { AAPL: cachedAapl });
+    expect(res.quotes.AAPL?.livePrice).toBe(120.0);
+    expect(res.quotes.AAPL?.cached).toBe(true);
+    expect(res.quotes.AAPL?.source).toBe('worker');
+    // Uncached META falls back to demo
+    expect(res.quotes.META?.source).toBe('demo');
+    expect(res.issue?.severity).toBe('error');
+    expect(res.issue?.message).toContain('cached live prices');
   });
 
   it('calls Worker endpoints and gracefully falls back with a warning on error', async () => {
@@ -145,8 +230,19 @@ describe('market data providers and orchestrator', () => {
     expect(fallbackChart.series.points.length).toBeGreaterThan(10);
   });
 
-  it('allows searching and adding arbitrary custom symbols offline', async () => {
-    const results = await searchAssets('ORCL', defaultSettings());
-    expect(results.some((r) => r.symbol === 'ORCL')).toBe(true);
+  it('allows searching arbitrary custom symbols offline and reports remote search failures', async () => {
+    const res = await searchAssets('ORCL', defaultSettings());
+    expect(res.results.some((r) => r.symbol === 'ORCL')).toBe(true);
+    expect(res.remoteError).toBeUndefined();
+
+    const rateLimitedFetch: typeof fetch = async () =>
+      mockJsonResponse({ error: 'Upstream Yahoo Finance search failed', code: 'UPSTREAM_ERROR' }, 502);
+    const workerSettings = {
+      ...defaultSettings('https://proxy.example.workers.dev'),
+      dataMode: 'worker' as const,
+    };
+    const degraded = await searchAssets('META', workerSettings, rateLimitedFetch);
+    expect(degraded.results[0]?.symbol).toBe('META');
+    expect(degraded.remoteError).toContain('HTTP 502');
   });
 });

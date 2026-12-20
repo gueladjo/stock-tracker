@@ -43,9 +43,14 @@ On both `desktop-chromium` and `mobile-chromium`, the suite verifies:
   `Overnight · 23/5` badge, `Regular close` (`712.46 USD`), and `1D` chart session bands.
 - Pointer movement over the SVG chart opens the interactive crosshair tooltip, and switching chart
   ranges (`1D` → `1M` → `1D`) updates the active tab.
-- Searching and following an unfollowed ticker (`TSLA`), navigating to `#/asset/TSLA`, and reloading
-  persists both route and watchlist in `localStorage`.
-- Switching to a 24/7 crypto asset (`BTC-USD`), toggling Dark mode, and opening Settings succeed.
+- Searching and following an unfollowed ticker (`TSLA`), fast paste + `Enter` selection, navigating to
+  `#/asset/TSLA`, and reloading persists both route and watchlist in `localStorage`.
+- Switching to a 24/7 crypto asset (`BTC-USD`), toggling Dark mode, keyboard focus trapping / `Escape`
+  in Settings, and mobile bottom-bar / card-tab synchronization succeed.
+- Simulated failure & edge-case coverage: HTTP `403`/`502` Worker diagnostics & recovery, Kraken 1D
+  baseline direction consistency, slow chart loading state, extended-only `Regular Only` empty state,
+  rollback `QuotaExceededError` abort, `Undo` Worker URL restoration, `localStorage` `SecurityError`
+  in-memory startup, and malformed `/#/asset/%25` route recovery.
 - **Zero console errors, zero page errors, zero CSP violations, and zero external network requests**
   occur in default Demo mode.
 

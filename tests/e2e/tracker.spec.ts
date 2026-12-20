@@ -141,4 +141,219 @@ test.describe('StockTracker 24h production build', () => {
     await expect(banner).toBeHidden();
     await expect(page.locator('.status-chip--demo')).toBeVisible();
   });
+
+  test('covers QA regressions: fast Enter search, route sync, Undo URL restore, modal focus/Escape, mobile nav sync, and malformed URLs', async ({
+    page,
+    isMobile,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    // #15 Malformed percent-encoded URL recovers without blank page or URIError
+    await page.goto('/#/asset/%25');
+    await expect(page.getByRole('heading', { name: 'Meta Platforms Inc' })).toBeVisible();
+    expect(page.url()).toContain('#/asset/META');
+
+    // #08 Fast paste + Enter opens TSLA immediately without waiting for debounce
+    const search = page.getByRole('combobox', { name: 'Search tradables' });
+    await search.click();
+    await search.fill('TSLA');
+    await search.press('Enter');
+    await expect(page.getByRole('heading', { name: 'Tesla Inc' })).toBeVisible();
+
+    // #11 Mobile bottom nav and WatchlistPanel card tabs stay synchronized
+    if (isMobile) {
+      await page.getByRole('button', { name: 'Following' }).last().click();
+      await page.getByRole('tab', { name: 'Related' }).click();
+      await expect(page.locator('.mobile-nav__item--active')).toContainText('Related');
+      await page.getByRole('button', { name: 'Following' }).last().click();
+      await expect(page.getByRole('tab', { name: /Following/ })).toHaveAttribute('aria-selected', 'true');
+      await page.getByRole('button', { name: 'Market', exact: true }).click();
+    }
+
+    // #12 Settings modal traps keyboard focus and closes on Escape
+    await page.getByRole('button', { name: 'Open settings' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press('Tab');
+    const focusedInside = await dialog.evaluate((el) => el.contains(document.activeElement));
+    expect(focusedInside).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+
+    // #10 & #14 Save Worker URL -> Reset synchronizes URL back to META -> Undo restores Worker URL input
+    const fakeWorker = 'https://undo-test.example.workers.dev';
+    await page.route(`${fakeWorker}/**`, async (route) => {
+      await route.fulfill({
+        status: 502,
+        contentType: 'application/json',
+        headers: { 'Access-Control-Allow-Origin': '*' },
+        body: JSON.stringify({ error: 'Upstream down', code: 'UPSTREAM_ERROR' }),
+      });
+    });
+
+    await page.getByRole('button', { name: 'Open settings' }).click();
+    await page.getByLabel('Cloudflare Worker URL').fill(fakeWorker);
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await page.getByRole('button', { name: 'Reset Defaults' }).click();
+    await expect(page.getByLabel('Cloudflare Worker URL')).toHaveValue('');
+    expect(page.url()).toContain('#/asset/META');
+
+    await page.getByRole('button', { name: 'Undo Last Change' }).click();
+    await expect(page.getByLabel('Cloudflare Worker URL')).toHaveValue(fakeWorker);
+    expect(page.url()).toContain('#/asset/TSLA');
+    await page.keyboard.press('Escape');
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('covers QA edge cases: denied localStorage, failed rollback quota, Kraken 1D consistency, slow chart loading, and extended-only Regular Only', async ({
+    page,
+  }) => {
+    // #02 Kraken 1D headline and chart share UTC open reference and agree on direction (red)
+    await page.route('https://api.kraken.com/**', async (route) => {
+      const url = route.request().url();
+      if (url.includes('/Ticker')) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          headers: { 'Access-Control-Allow-Origin': '*' },
+          body: JSON.stringify({
+            error: [],
+            result: {
+              XXBTZUSD: {
+                c: ['46773.50', '0.1'],
+                o: '47040.60',
+                h: ['47100.00', '47200.00'],
+                l: ['46500.00', '46400.00'],
+                v: ['100', '200'],
+              },
+            },
+          }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        headers: { 'Access-Control-Allow-Origin': '*' },
+        body: JSON.stringify({
+          error: [],
+          result: {
+            XXBTZUSD: [
+              [1766000000, '46700', '46750', '46650', '46724.00', '46710', '5', 10],
+              [1766000900, '46724', '46800', '46700', '46773.50', '46750', '6', 12],
+            ],
+            last: 1766000900,
+          },
+        }),
+      });
+    });
+
+    await page.goto('/#/asset/BTC-USD');
+    await page.getByRole('button', { name: 'Open settings' }).click();
+    await page.getByText('Browser Direct (Live 24/7 Crypto + Demo Equities)').click();
+    await page.keyboard.press('Escape');
+
+    await expect(page.getByTestId('hero-live-price')).toHaveText('46,773.50');
+    await expect(page.getByTestId('hero-live-pct')).toHaveClass(/pct-pill--down/);
+    await expect(page.locator('svg.chart-svg')).toContainText('UTC open 47,040.60');
+    await expect(page.locator('svg.chart-svg path[stroke="var(--color-down)"]').first()).toBeVisible();
+
+    // #06 Slow chart switch shows loading state instead of previous symbol chart,
+    // and #09 Regular Only shows unavailable state when feed has only extended-hours ticks
+    const slowWorker = 'https://slow-proxy.example.workers.dev';
+    await page.route(`${slowWorker}/**`, async (route) => {
+      const url = route.request().url();
+      if (url.includes('/api/quotes')) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          headers: { 'Access-Control-Allow-Origin': '*' },
+          body: JSON.stringify({
+            quotes: [
+              {
+                symbol: 'AAPL',
+                name: 'Apple Inc',
+                exchange: 'NASDAQ',
+                currency: 'USD',
+                assetClass: 'equity',
+                supports24h: true,
+                regularPrice: 337.76,
+                regularTime: Date.parse('2026-12-17T21:00:00Z'),
+                previousClose: 328.72,
+                overnightPrice: 339.05,
+                overnightTime: Date.parse('2026-12-18T04:00:00Z'),
+              },
+            ],
+          }),
+        });
+        return;
+      }
+      if (url.includes('/api/chart')) {
+        await new Promise((r) => setTimeout(r, 350));
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          headers: { 'Access-Control-Allow-Origin': '*' },
+          body: JSON.stringify({
+            symbol: 'AAPL',
+            range: '1D',
+            currency: 'USD',
+            previousClose: 328.72,
+            assetClass: 'equity',
+            points: [
+              { timestamp: Date.parse('2026-12-17T21:30:00Z'), price: 338.1 },
+              { timestamp: Date.parse('2026-12-18T04:00:00Z'), price: 339.05 },
+            ],
+          }),
+        });
+        return;
+      }
+      await route.fulfill({ status: 404 });
+    });
+
+    await page.getByRole('button', { name: 'Open settings' }).click();
+    await page.getByLabel('Cloudflare Worker URL').fill(slowWorker);
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await page.keyboard.press('Escape');
+
+    await page.goto('/#/asset/AAPL');
+    await expect(page.getByTestId('chart-loading')).toBeVisible();
+    await expect(page.locator('svg.chart-svg')).toBeVisible();
+
+    // Switch to Regular Only -> extended-only feed must show explicit unavailable notice
+    await page.getByRole('button', { name: '24h Sessions: On' }).click();
+    await expect(page.getByTestId('chart-regular-empty')).toBeVisible();
+    await page.getByRole('button', { name: 'Show 24h Sessions' }).click();
+
+    // #04 Rollback snapshot QuotaExceededError aborts Reset Defaults without losing state
+    await page.evaluate(() => {
+      const orig = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (k: string, v: string) {
+        if (k === 'stock-tracker:rollback:v1') throw new DOMException('Quota exceeded', 'QuotaExceededError');
+        return orig.call(this, k, v);
+      };
+    });
+    await page.getByRole('button', { name: 'Open settings' }).click();
+    await page.getByRole('button', { name: 'Reset Defaults' }).click();
+    await expect(page.getByTestId('backup-status')).toContainText('Could not save a rollback snapshot');
+    await page.keyboard.press('Escape');
+  });
+
+  test('starts cleanly in memory with a persistence warning when localStorage throws SecurityError', async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(window, 'localStorage', {
+        get() {
+          throw new DOMException('Access denied', 'SecurityError');
+        },
+      });
+    });
+
+    await page.goto('/');
+    await expect(page.getByRole('heading', { name: 'Meta Platforms Inc' })).toBeVisible();
+    await expect(page.getByTestId('data-issue-banner')).toContainText('Browser storage is unavailable');
+  });
 });

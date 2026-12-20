@@ -30,7 +30,11 @@ All user state lives locally in the browser's `localStorage` (`src/storage/store
   unsafe schemes (`javascript:`, `data:`, etc.).
 - If `dataMode === 'worker'` but `workerUrl` is empty, `normalizeSettings()` downgrades `dataMode` to
   `'demo'` automatically.
-- `saveState()` catches storage quota errors silently so private-browsing limits never break the UI.
+- `saveState()` catches storage quota errors safely and returns `boolean`.
+- `createSafeBrowserStorage()` probes `window.localStorage` at startup and falls back to an in-memory
+  store with a visible persistence warning banner if browser storage throws `SecurityError`.
+- When a live fetch fails or goes offline, `loadQuotes()` preserves previously cached real quotes
+  (`source !== 'demo'`, marked `cached: true`) instead of overwriting them with Demo sample prices.
 
 ## Cross-tab synchronization
 
@@ -45,6 +49,8 @@ theme changes made in one tab propagate immediately to other open tabs.
 - **Import (`parseBackupJson`)**: validates JSON syntax, `app === "stock-tracker"`, `version === 1`,
   and a valid `watchlist` array before normalizing fields. Malformed files return a user-facing error
   without touching live state.
-- **Rollback safety net**: `applyBackup()` and `resetAll()` call `saveRollbackSnapshot()` before
-  replacing state. Settings exposes an **Undo Last Change** button whenever a rollback snapshot
-  exists.
+- **Rollback safety net**: `applyBackup()` and `resetAll()` call `saveRollbackSnapshot()`, which
+  verifies the snapshot persisted and returns `boolean`. If saving the rollback snapshot fails (for
+  example, `QuotaExceededError`), the destructive import or reset is aborted with an error message
+  rather than overwriting live state. Successful import, undo, and reset also synchronize the active
+  hash route and Settings Worker URL draft.

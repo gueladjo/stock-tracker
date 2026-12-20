@@ -4,10 +4,12 @@ import { parseBackupJson, serializeBackup } from '@/storage/backup';
 import {
   addToWatchlist,
   createDefaultState,
+  createSafeBrowserStorage,
   loadRollbackSnapshot,
   loadState,
   moveWatchlistItem,
   removeFromWatchlist,
+  ROLLBACK_KEY,
   sanitizeWorkerUrl,
   saveRollbackSnapshot,
   saveState,
@@ -92,8 +94,33 @@ describe('local persistence and JSON backup', () => {
     expect(parseBackupJson('{"app":"other","version":1}').ok).toBe(false);
     expect(parseBackupJson('invalid').ok).toBe(false);
 
-    saveRollbackSnapshot(storage, state);
+    expect(saveRollbackSnapshot(storage, state)).toBe(true);
     const snap = loadRollbackSnapshot(storage);
     expect(snap?.state.selectedSymbol).toBe('TSLA');
+
+    // Rollback snapshot returns false when storage throws QuotaExceededError
+    const failingStorage: StorageLike = {
+      getItem: (k) => storage.getItem(k),
+      setItem: (k, v) => {
+        if (k === ROLLBACK_KEY) throw new Error('QuotaExceededError');
+        storage.setItem(k, v);
+      },
+      removeItem: (k) => storage.removeItem(k),
+    };
+    expect(saveRollbackSnapshot(failingStorage, state)).toBe(false);
+  });
+
+  it('falls back to in-memory storage when window.localStorage getter throws SecurityError', () => {
+    const restrictedWin = {};
+    Object.defineProperty(restrictedWin, 'localStorage', {
+      get() {
+        throw new Error('SecurityError: access denied');
+      },
+    });
+    const handle = createSafeBrowserStorage(restrictedWin as { localStorage?: Storage });
+    expect(handle.persistent).toBe(false);
+    const state = createDefaultState();
+    expect(saveState(handle.storage, state)).toBe(true);
+    expect(loadState(handle.storage).selectedSymbol).toBe('META');
   });
 });

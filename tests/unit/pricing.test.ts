@@ -113,4 +113,31 @@ describe('resolveQuote headline 24h pricing', () => {
     expect(q.livePrice).toBe(101000);
     expect(q.liveChange).toBe(3000);
   });
+
+  it('marks equities as closed on Saturday even when upstream omits marketStateHint', () => {
+    const fridayPost = Date.parse('2026-12-19T00:50:00Z'); // Fri Dec 18, 7:50 PM EST
+    const saturdayNoon = Date.parse('2026-12-19T17:00:00Z'); // Sat Dec 19, 12:00 PM EST
+    const q = resolveQuote(
+      {
+        symbol: 'META',
+        name: 'Meta Platforms Inc',
+        exchange: 'NASDAQ',
+        currency: 'USD',
+        assetClass: 'equity',
+        supports24h: true,
+        previousClose: 703.8,
+        regularPrice: 712.46,
+        regularTime: Date.parse('2026-12-18T21:00:00Z'),
+        postMarketPrice: 715.0,
+        postMarketTime: fridayPost,
+        source: 'worker',
+        fetchedAt: saturdayNoon,
+      },
+      saturdayNoon,
+    );
+
+    expect(q.livePrice).toBe(715.0);
+    expect(q.activeSession).toBe('closed');
+    expect(q.venueLabel).toContain('Last trade: After-hours');
+  });
 });

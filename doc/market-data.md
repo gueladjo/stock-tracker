@@ -56,8 +56,12 @@ Implemented in `src/data/providers/kraken.ts`.
 
 - Calls Kraken's public REST API (`https://api.kraken.com/0/public/Ticker` and `/OHLC`), which sends
   `Access-Control-Allow-Origin: *` and requires no API key.
-- Supported pairs (`KRAKEN_PAIR_MAP`): `BTC-USD`, `ETH-USD`, `SOL-USD`, `XRP-USD`, `DOGE-USD`,
-  `ADA-USD`, `AVAX-USD`, `LINK-USD`.
+- Supported pairs (`KRAKEN_PAIR_MAP` / `KRAKEN_PAIR_ALIASES`): `BTC-USD`, `ETH-USD`, `SOL-USD`,
+  `XRP-USD`, `DOGE-USD`, `ADA-USD`, `AVAX-USD`, `LINK-USD`. Batch responses match strictly by verified
+  pair aliases; omitted pairs are never assigned another coin's quote and are kept out of the live cache.
+- Kraken's ticker `o` field is today's UTC midnight open (`00:00 UTC`). Headline delta, stats
+  (`Open (UTC)` / `UTC open`), and `1D` chart reference line share that exact baseline so direction
+  never contradicts between headline and chart. `YTD` starts at January 1 (`00:00 UTC`) of the current year.
 - Non-Kraken symbols (US equities, ETFs, indices, FX, commodities) fall back to the Demo provider
   with `source: 'demo'` clearly badged on each quote.
 
@@ -83,7 +87,7 @@ Massive/Polygon, and Twelve Data REST endpoints) blocks direct browser requests 
 | `GET /api/health` | optional `probe=1`                                   | `{ ok: true, service, version }` (with `probe=1`, adds live `upstreamOk`, `upstreamSample`, or `upstreamDetail`)    | 60s (0s on probe) |
 | `GET /api/quotes` | `symbols=META,NVDA,BTC-USD` (max 40)                 | `{ quotes: NormalizedWorkerQuote[] }`, or `502` `{ code: 'UPSTREAM_ERROR', detail }` when all upstream fetches fail | 15s               |
 | `GET /api/chart`  | `symbol=META&range=1D\|5D\|1M\|6M\|YTD\|1Y\|5Y\|MAX` | `NormalizedWorkerChart`, or `404`/`502` structured error JSON                                                       | 20s (`1D`) / 120s |
-| `GET /api/search` | `q=meta`                                             | `{ results: NormalizedSearchItem[] }`                                                                               | 300s              |
+| `GET /api/search` | `q=meta`                                             | `{ results: NormalizedSearchItem[] }`, or `502` `{ code: 'UPSTREAM_ERROR', detail }` when Yahoo fails               | 300s              |
 
 ### Upstream Yahoo Finance handling and error diagnostics (`worker/src/yahoo.ts`, `src/data/providers/worker.ts`)
 
@@ -91,9 +95,11 @@ Massive/Polygon, and Twelve Data REST endpoints) blocks direct browser requests 
    queries `query2.finance.yahoo.com/v7/finance/quote` requesting `overnightMarketPrice`,
    `overnightMarketChange`, `overnightMarketChangePercent`, `overnightMarketTime`, `preMarket*`,
    `postMarket*`, `regularMarket*`, and key quote stats. If `v7` auth fails or is throttled, it falls
-   back automatically to `query1.finance.yahoo.com/v8/finance/chart/{symbol}?range=1d&interval=5m&includePrePost=true`.
-   If all upstream requests fail, `/api/quotes` returns HTTP `502` with `{ code: 'UPSTREAM_ERROR', detail }`
-   instead of a silent empty `200`.
+   back automatically to `query1.finance.yahoo.com/v8/finance/chart/{symbol}?range=1d&interval=5m&includePrePost=true`,
+   classifying any newer extended tick by US Eastern Time (`pre`, `post`, or `overnight`) rather than
+   hardcoding after-hours. On weekends / closed windows, `resolveQuote()` sets `activeSession: 'closed'`
+   while preserving the last trade's price and session label. If all upstream requests fail,
+   `/api/quotes` returns HTTP `502` with `{ code: 'UPSTREAM_ERROR', detail }` instead of a silent empty `200`.
 2. **Charts**: Queries `v8/finance/chart/{symbol}` with `includePrePost=true` on `1D`/`5D`. On `1D`
    equity/ETF charts, if the quote endpoint reports a newer `overnightPrice` timestamp than the last
    chart bar, that overnight tick is appended to the series so the 24h chart plots overnight action.

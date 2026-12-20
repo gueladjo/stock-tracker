@@ -196,4 +196,72 @@ describe('Cloudflare Worker proxy', () => {
     const body = (await res.json()) as { code: string };
     expect(body.code).toBe('INTERNAL_ERROR');
   });
+
+  it('classifies v8 fallback ticks into pre-market, after-hours, and overnight by Eastern Time', async () => {
+    const makeChartFetch = (tickEpochSec: number, price: number): typeof fetch => {
+      return async (input) => {
+        const url = String(input);
+        if (url.startsWith('https://fc.yahoo.com')) return new Response('', { status: 500 });
+        return jsonRes({
+          chart: {
+            result: [
+              {
+                meta: {
+                  symbol: 'META',
+                  shortName: 'Meta Platforms Inc',
+                  exchangeName: 'NMS',
+                  currency: 'USD',
+                  instrumentType: 'EQUITY',
+                  regularMarketPrice: 712.46,
+                  regularMarketTime: Math.floor(Date.parse('2026-12-17T21:00:00Z') / 1000),
+                  chartPreviousClose: 703.8,
+                },
+                timestamp: [Math.floor(Date.parse('2026-12-17T21:00:00Z') / 1000), tickEpochSec],
+                indicators: { quote: [{ close: [712.46, price], volume: [100, 50] }] },
+              },
+            ],
+          },
+        });
+      };
+    };
+
+    // 11:00 PM EST Thu Dec 17 -> overnight
+    const ovnSec = Math.floor(Date.parse('2026-12-18T04:00:00Z') / 1000);
+    const ovnRes = await handleWorkerRequest(
+      new Request('https://worker.test/api/quotes?symbols=META'),
+      undefined,
+      makeChartFetch(ovnSec, 719.0),
+    );
+    const ovnBody = (await ovnRes.json()) as {
+      quotes: Array<{ overnightPrice?: number; postMarketPrice?: number; preMarketPrice?: number }>;
+    };
+    expect(ovnBody.quotes[0]?.overnightPrice).toBe(719.0);
+    expect(ovnBody.quotes[0]?.postMarketPrice).toBeUndefined();
+
+    // 7:00 AM EST Fri Dec 18 -> pre-market
+    const preSec = Math.floor(Date.parse('2026-12-18T12:00:00Z') / 1000);
+    const preRes = await handleWorkerRequest(
+      new Request('https://worker.test/api/quotes?symbols=META'),
+      undefined,
+      makeChartFetch(preSec, 716.25),
+    );
+    const preBody = (await preRes.json()) as {
+      quotes: Array<{ overnightPrice?: number; postMarketPrice?: number; preMarketPrice?: number }>;
+    };
+    expect(preBody.quotes[0]?.preMarketPrice).toBe(716.25);
+    expect(preBody.quotes[0]?.postMarketPrice).toBeUndefined();
+  });
+
+  it('returns HTTP 502 from /api/search when Yahoo search rate-limits (429)', async () => {
+    const rateLimited: typeof fetch = async () => new Response('too many requests', { status: 429 });
+    const res = await handleWorkerRequest(
+      new Request('https://worker.test/api/search?q=META'),
+      { ALLOWED_ORIGINS: '*' },
+      rateLimited,
+    );
+    expect(res.status).toBe(502);
+    const body = (await res.json()) as { code: string; detail?: string };
+    expect(body.code).toBe('UPSTREAM_ERROR');
+    expect(body.detail).toContain('429');
+  });
 });

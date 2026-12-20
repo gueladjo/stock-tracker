@@ -23,8 +23,9 @@ StockTracker 24h adapts the clean, high-contrast visual structure of Google Fina
   to red (`Worker Error`) or amber (`Worker Degraded`), and a prominent `role="alert"` callout banner
   below the top bar explains the failure, shows a concrete fix hint (such as the exact `ALLOWED_ORIGINS`
   value for the current browser origin), and provides **Retry**, **Settings**, and **Use Demo** buttons.
-- Search merges built-in catalog ranking with Worker `/api/search` results (in `worker` mode) and
-  always permits adding any syntactically valid custom ticker symbol.
+- Search evaluates built-in catalog and custom-ticker matches synchronously so pressing `Enter`
+  immediately resolves the current query without racing debounced Worker `/api/search` requests. If
+  remote search fails (e.g., HTTP `502`), local suggestions stay available with an inline status note.
 
 ### Hero 24h quote (`HeroQuote.tsx`)
 
@@ -43,11 +44,16 @@ StockTracker 24h adapts the clean, high-contrast visual structure of Google Fina
 - Range tabs: `1D`, `5D`, `1M`, `6M`, `YTD`, `1Y`, `5Y`, `MAX` with blue active indicator underline.
 - On `1D` for US equities & ETFs:
   - Toggle button (`24h Sessions: On` / `Regular Only`) persists to `settings.showExtendedBands`.
+    `Regular Only` includes the 4:00 PM ET closing print and displays an explicit unavailable notice
+    (never silent extended-hours fallback) if the feed contains fewer than 2 regular-session points.
   - Contiguous background bands tint `PRE`, `AFTER`, and `OVERNIGHT 23/5`.
   - Regular session traces in green/red with vertical gradient fill; Pre/After trace in muted slate;
     Overnight traces in electric indigo (`--color-overnight`) with subtle gradient fill and a live
     endpoint dot.
-- Horizontal dotted `Prev close` reference line on `1D`.
+- Switching to a different symbol or range displays a loading state while a slow upstream chart is
+  in flight instead of rendering the previous asset's SVG under the new heading.
+- Horizontal dotted reference close line on `1D` aligns with the active quote's baseline (`Prev close`
+  or `UTC open` for Kraken) so headline and 1D chart direction never disagree.
 - Pointer hover and touch scrub snap to the nearest data point, showing a vertical crosshair and
   clamped floating tooltip (`price · delta · time · session`).
 
