@@ -168,4 +168,54 @@ describe('resolveQuote headline 24h pricing', () => {
     expect(q.livePrice - q.previousClose).toBeCloseTo(q.liveChange, 6);
     expect(q.open).toBe(0.7936);
   });
+
+  it('does not promote stale extended prices lacking timestamps over regular hours, unless marketStateHint matches', () => {
+    const midday = Date.parse('2026-12-17T16:30:00Z'); // Thu 11:30 AM EST
+    const regularQuote = resolveQuote(
+      {
+        symbol: 'META',
+        name: 'Meta Platforms Inc',
+        exchange: 'NASDAQ',
+        currency: 'USD',
+        assetClass: 'equity',
+        supports24h: true,
+        previousClose: 703.8,
+        regularPrice: 720.0,
+        regularTime: midday,
+        overnightPrice: 705.0,
+        overnightTime: undefined,
+        postMarketPrice: 710.0,
+        postMarketTime: undefined,
+        marketStateHint: 'REGULAR',
+        source: 'worker',
+        fetchedAt: midday,
+      },
+      midday,
+    );
+    expect(regularQuote.livePrice).toBe(720.0);
+    expect(regularQuote.activeSession).toBe('regular');
+    expect(regularQuote.overnightPrice).toBe(705.0);
+
+    const hintedOvernight = resolveQuote(
+      {
+        symbol: 'META',
+        name: 'Meta Platforms Inc',
+        exchange: 'NASDAQ',
+        currency: 'USD',
+        assetClass: 'equity',
+        supports24h: true,
+        previousClose: 703.8,
+        regularPrice: 712.46,
+        regularTime: regTime,
+        overnightPrice: 718.4,
+        overnightTime: undefined,
+        marketStateHint: 'POSTPOST',
+        source: 'worker',
+        fetchedAt: ovnTime,
+      },
+      ovnTime,
+    );
+    expect(hintedOvernight.livePrice).toBe(718.4);
+    expect(hintedOvernight.activeSession).toBe('overnight');
+  });
 });

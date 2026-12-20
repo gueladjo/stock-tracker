@@ -60,7 +60,20 @@ export async function handleWorkerRequest(
     return jsonResponse({ error: 'Method not allowed', code: 'METHOD_NOT_ALLOWED' }, 405, allowOrigin);
   }
 
-  if (!allowOrigin) {
+  const reqOrigin = request.headers.get('Origin');
+  let pathname = '';
+  try {
+    pathname = new URL(request.url).pathname.replace(/\/+$/, '') || '/';
+  } catch {
+    // Malformed URLs fall through to the try/catch below for JSON 500 handling
+  }
+
+  // Allow direct non-CORS health checks (e.g., browser tab or curl with no Origin header) without
+  // emitting Access-Control-Allow-Origin, while still blocking any disallowed Origin header.
+  const isDirectHealthCheck =
+    !reqOrigin && request.method === 'GET' && (pathname === '/' || pathname === '/api/health');
+
+  if (!allowOrigin && !isDirectHealthCheck) {
     return jsonResponse(
       {
         error: 'Origin not allowed by ALLOWED_ORIGINS',

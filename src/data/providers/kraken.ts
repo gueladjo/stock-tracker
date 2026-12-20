@@ -8,6 +8,7 @@ import type { ChartPoint, ChartRange, ChartSeries, Quote } from '@/domain/types'
  * enabling real-time 24/7 crypto quotes and OHLC charts directly from GitHub Pages.
  */
 const KRAKEN_BASE = 'https://api.kraken.com/0/public';
+export const DEFAULT_KRAKEN_TIMEOUT_MS = 10_000;
 
 export const KRAKEN_PAIR_MAP: Record<string, string> = {
   'BTC-USD': 'XXBTZUSD',
@@ -61,20 +62,70 @@ function matchKrakenEntry<T>(result: Record<string, T>, symbol: string): T | und
   return undefined;
 }
 
+async function fetchKrakenJson<T>(
+  url: string,
+  label: string,
+  fetchFn: typeof fetch,
+  timeoutMs = DEFAULT_KRAKEN_TIMEOUT_MS,
+  signal?: AbortSignal,
+): Promise<KrakenResponse<T>> {
+  const controller = new AbortController();
+  let timedOut = false;
+  const onExternalAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) {
+      controller.abort();
+    } else {
+      signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  let res: Response;
+  try {
+    res = await fetchFn(url, { signal: controller.signal });
+  } catch (err) {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onExternalAbort);
+    if (signal?.aborted && !timedOut) {
+      throw err;
+    }
+    if (timedOut || (err instanceof DOMException && err.name === 'AbortError')) {
+      throw new Error(`Kraken ${label} request timed out after ${Math.round(timeoutMs / 1000)}s`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onExternalAbort);
+  }
+
+  if (!res.ok) {
+    throw new Error(`Kraken ${label} request failed (${res.status})`);
+  }
+  return (await res.json()) as KrakenResponse<T>;
+}
+
 export async function fetchKrakenQuotes(
   symbols: readonly string[],
   fetchFn: typeof fetch = fetch,
   nowMs = Date.now(),
+  timeoutMs = DEFAULT_KRAKEN_TIMEOUT_MS,
+  signal?: AbortSignal,
 ): Promise<Record<string, Quote>> {
   const supported = [...new Set(symbols.map((s) => normalizeSymbol(s)).filter((s) => s in KRAKEN_PAIR_MAP))];
   if (supported.length === 0) return {};
 
   const pairs = supported.map((s) => KRAKEN_PAIR_MAP[s]!).join(',');
-  const res = await fetchFn(`${KRAKEN_BASE}/Ticker?pair=${encodeURIComponent(pairs)}`);
-  if (!res.ok) {
-    throw new Error(`Kraken ticker request failed (${res.status})`);
-  }
-  const body = (await res.json()) as KrakenResponse<Record<string, KrakenTickerEntry>>;
+  const body = await fetchKrakenJson<Record<string, KrakenTickerEntry>>(
+    `${KRAKEN_BASE}/Ticker?pair=${encodeURIComponent(pairs)}`,
+    'ticker',
+    fetchFn,
+    timeoutMs,
+    signal,
+  );
   if (body.error?.length || !body.result) {
     throw new Error(`Kraken API error: ${body.error?.join(', ') || 'empty result'}`);
   }
@@ -150,6 +201,8 @@ export async function fetchKrakenChart(
   range: ChartRange,
   fetchFn: typeof fetch = fetch,
   nowMs = Date.now(),
+  timeoutMs = DEFAULT_KRAKEN_TIMEOUT_MS,
+  signal?: AbortSignal,
 ): Promise<ChartSeries> {
   const normalized = normalizeSymbol(symbol);
   const pairKey = KRAKEN_PAIR_MAP[normalized];
@@ -160,11 +213,13 @@ export async function fetchKrakenChart(
   const { intervalMin, sinceMs } = krakenRangeQuery(range, nowMs);
   const sinceSec = Math.floor(sinceMs / 1000);
   const url = `${KRAKEN_BASE}/OHLC?pair=${encodeURIComponent(pairKey)}&interval=${intervalMin}&since=${sinceSec}`;
-  const res = await fetchFn(url);
-  if (!res.ok) {
-    throw new Error(`Kraken OHLC request failed (${res.status})`);
-  }
-  const body = (await res.json()) as KrakenResponse<Record<string, KrakenOhlcRow[] | number>>;
+  const body = await fetchKrakenJson<Record<string, KrakenOhlcRow[] | number>>(
+    url,
+    'OHLC',
+    fetchFn,
+    timeoutMs,
+    signal,
+  );
   if (body.error?.length || !body.result) {
     throw new Error(`Kraken OHLC error: ${body.error?.join(', ') || 'empty result'}`);
   }

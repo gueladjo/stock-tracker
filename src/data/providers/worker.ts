@@ -183,16 +183,33 @@ async function fetchWorkerJson<T>(
   endpointLabel: string,
   fetchFn: typeof fetch,
   timeoutMs = DEFAULT_WORKER_TIMEOUT_MS,
+  signal?: AbortSignal,
 ): Promise<T> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let timedOut = false;
+  const onExternalAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) {
+      controller.abort();
+    } else {
+      signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
 
   let res: Response;
   try {
     res = await fetchFn(url, { signal: controller.signal });
   } catch (err) {
     clearTimeout(timer);
-    if (err instanceof DOMException && err.name === 'AbortError') {
+    signal?.removeEventListener('abort', onExternalAbort);
+    if (signal?.aborted && !timedOut) {
+      throw err;
+    }
+    if (timedOut || (err instanceof DOMException && err.name === 'AbortError')) {
       throw new WorkerRequestError({
         code: 'TIMEOUT',
         title: 'Cloudflare Worker timed out',
@@ -210,6 +227,7 @@ async function fetchWorkerJson<T>(
     });
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener('abort', onExternalAbort);
   }
 
   if (!res.ok) {
@@ -235,6 +253,7 @@ export async function checkWorkerHealth(
   workerUrl: string,
   fetchFn: typeof fetch = fetch,
   timeoutMs = DEFAULT_WORKER_TIMEOUT_MS,
+  signal?: AbortSignal,
 ): Promise<WorkerHealthResponse> {
   const base = cleanBaseUrl(workerUrl);
   const data = await fetchWorkerJson<Partial<WorkerHealthResponse>>(
@@ -242,6 +261,7 @@ export async function checkWorkerHealth(
     'health check',
     fetchFn,
     timeoutMs,
+    signal,
   );
   if (!data.ok) {
     throw new WorkerRequestError({
@@ -267,6 +287,7 @@ export async function fetchWorkerQuotes(
   fetchFn: typeof fetch = fetch,
   nowMs = Date.now(),
   timeoutMs = DEFAULT_WORKER_TIMEOUT_MS,
+  signal?: AbortSignal,
 ): Promise<Record<string, Quote>> {
   const cleaned = [...new Set(symbols.map(normalizeSymbol).filter(Boolean))];
   if (cleaned.length === 0) return {};
@@ -284,6 +305,7 @@ export async function fetchWorkerQuotes(
         'quotes endpoint',
         fetchFn,
         timeoutMs,
+        signal,
       );
       if (!Array.isArray(body.quotes)) {
         throw new WorkerRequestError({
@@ -360,6 +382,7 @@ export async function fetchWorkerChart(
   fetchFn: typeof fetch = fetch,
   nowMs = Date.now(),
   timeoutMs = DEFAULT_WORKER_TIMEOUT_MS,
+  signal?: AbortSignal,
 ): Promise<ChartSeries> {
   const normalized = normalizeSymbol(symbol);
   const base = cleanBaseUrl(workerUrl);
@@ -368,6 +391,7 @@ export async function fetchWorkerChart(
     'chart endpoint',
     fetchFn,
     timeoutMs,
+    signal,
   );
   if (!Array.isArray(body.points) || body.points.length === 0) {
     throw new WorkerRequestError({
@@ -407,6 +431,7 @@ export async function searchWorkerTradables(
   query: string,
   fetchFn: typeof fetch = fetch,
   timeoutMs = DEFAULT_WORKER_TIMEOUT_MS,
+  signal?: AbortSignal,
 ): Promise<TradableInfo[]> {
   const base = cleanBaseUrl(workerUrl);
   const body = await fetchWorkerJson<{ results?: TradableInfo[] }>(
@@ -414,6 +439,7 @@ export async function searchWorkerTradables(
     'search endpoint',
     fetchFn,
     timeoutMs,
+    signal,
   );
   if (!Array.isArray(body.results)) return [];
   return body.results

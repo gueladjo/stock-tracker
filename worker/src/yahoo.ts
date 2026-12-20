@@ -133,6 +133,24 @@ function toMs(epochSec: unknown): number | undefined {
   return epochSec > 1e12 ? epochSec : epochSec * 1000;
 }
 
+export const YAHOO_AUTH_TIMEOUT_MS = 3_500;
+export const YAHOO_DATA_TIMEOUT_MS = 6_500;
+
+async function fetchWithTimeout(
+  fetchFn: typeof fetch,
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetchFn(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function num(v: unknown): number | undefined {
   return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
 }
@@ -160,9 +178,16 @@ export function normalizeYahooQuoteRecord(
     typeof raw.quoteType === 'string' ? raw.quoteType : undefined,
     symbol,
   );
-  const rawYield = num(raw.dividendYield) ?? num(raw.trailingAnnualDividendYield);
-  // Yahoo sometimes reports trailingAnnualDividendYield as a decimal fraction (0.0029 -> 0.29%)
-  const dividendYield = rawYield !== undefined ? (rawYield < 0.25 ? rawYield * 100 : rawYield) : undefined;
+  const rawDivYield = num(raw.dividendYield);
+  const rawTrailingYield = num(raw.trailingAnnualDividendYield);
+  // Yahoo v7 `dividendYield` is reported in percent (e.g., 0.03 = 0.03%), whereas
+  // `trailingAnnualDividendYield` is reported as a decimal fraction (0.0029 -> 0.29%).
+  const dividendYield =
+    rawDivYield !== undefined && rawDivYield > 0
+      ? rawDivYield
+      : rawTrailingYield !== undefined && rawTrailingYield > 0
+        ? rawTrailingYield * 100
+        : undefined;
 
   return {
     symbol,
@@ -218,19 +243,27 @@ async function getYahooAuth(
     return { cookie: crumbCache.cookie, crumb: crumbCache.crumb };
   }
   try {
-    const cookieRes = await fetchFn('https://fc.yahoo.com', {
-      headers: { 'User-Agent': YAHOO_UA },
-    });
+    const cookieRes = await fetchWithTimeout(
+      fetchFn,
+      'https://fc.yahoo.com',
+      { headers: { 'User-Agent': YAHOO_UA } },
+      YAHOO_AUTH_TIMEOUT_MS,
+    );
     const setCookie = cookieRes.headers.get('set-cookie');
     const cookie = setCookie ? (setCookie.split(';')[0] ?? '') : '';
     if (!cookie) return null;
 
-    const crumbRes = await fetchFn('https://query1.finance.yahoo.com/v1/test/getcrumb', {
-      headers: {
-        'User-Agent': YAHOO_UA,
-        Cookie: cookie,
+    const crumbRes = await fetchWithTimeout(
+      fetchFn,
+      'https://query1.finance.yahoo.com/v1/test/getcrumb',
+      {
+        headers: {
+          'User-Agent': YAHOO_UA,
+          Cookie: cookie,
+        },
       },
-    });
+      YAHOO_AUTH_TIMEOUT_MS,
+    );
     if (!crumbRes.ok) return null;
     const crumb = (await crumbRes.text()).trim();
     if (!crumb || crumb.startsWith('<')) return null;
@@ -312,7 +345,12 @@ async function fetchQuoteFromChartFallback(
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=1d&interval=5m&includePrePost=true`;
   let res: Response;
   try {
-    res = await fetchFn(url, { headers: { 'User-Agent': YAHOO_UA } });
+    res = await fetchWithTimeout(
+      fetchFn,
+      url,
+      { headers: { 'User-Agent': YAHOO_UA } },
+      YAHOO_DATA_TIMEOUT_MS,
+    );
   } catch (err) {
     return { quote: null, error: err instanceof Error ? err.message : 'Upstream network error' };
   }
@@ -453,12 +491,17 @@ export async function fetchYahooQuotes(
   if (auth) {
     const url = `https://query2.finance.yahoo.com/v7/finance/quote?symbols=${encodeURIComponent(unique.join(','))}&fields=${encodeURIComponent(QUOTE_FIELDS)}&crumb=${encodeURIComponent(auth.crumb)}`;
     try {
-      const res = await fetchFn(url, {
-        headers: {
-          'User-Agent': YAHOO_UA,
-          Cookie: auth.cookie,
+      const res = await fetchWithTimeout(
+        fetchFn,
+        url,
+        {
+          headers: {
+            'User-Agent': YAHOO_UA,
+            Cookie: auth.cookie,
+          },
         },
-      });
+        YAHOO_DATA_TIMEOUT_MS,
+      );
       if (res.ok) {
         const parsed = await parseJsonBody<{
           quoteResponse?: { result?: Record<string, unknown>[] };
@@ -524,7 +567,12 @@ export async function fetchYahooChart(
 
   let res: Response;
   try {
-    res = await fetchFn(url, { headers: { 'User-Agent': YAHOO_UA } });
+    res = await fetchWithTimeout(
+      fetchFn,
+      url,
+      { headers: { 'User-Agent': YAHOO_UA } },
+      YAHOO_DATA_TIMEOUT_MS,
+    );
   } catch (err) {
     return { chart: null, upstreamError: err instanceof Error ? err.message : 'Upstream network error' };
   }
@@ -630,7 +678,12 @@ export async function fetchYahooSearch(
   const url = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(q)}&quotesCount=10&newsCount=0`;
   let res: Response;
   try {
-    res = await fetchFn(url, { headers: { 'User-Agent': YAHOO_UA } });
+    res = await fetchWithTimeout(
+      fetchFn,
+      url,
+      { headers: { 'User-Agent': YAHOO_UA } },
+      YAHOO_DATA_TIMEOUT_MS,
+    );
   } catch (err) {
     return {
       results: [],

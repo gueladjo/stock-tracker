@@ -140,13 +140,21 @@ export async function loadQuotes(
   settings: AppSettings,
   fetchFn: typeof fetch = fetch,
   cachedQuotes: Record<string, Quote> = {},
+  signal?: AbortSignal,
 ): Promise<QuotesFetchResult> {
   const unique = [...new Set(symbols.map(normalizeSymbol).filter(Boolean))];
   if (unique.length === 0) return { quotes: {}, freshLiveQuotes: {}, unavailableSymbols: [] };
 
   if (settings.dataMode === 'worker' && settings.workerUrl) {
     try {
-      const live = await fetchWorkerQuotes(settings.workerUrl, unique, fetchFn);
+      const live = await fetchWorkerQuotes(
+        settings.workerUrl,
+        unique,
+        fetchFn,
+        Date.now(),
+        undefined,
+        signal,
+      );
       const missing = unique.filter((s) => !(s in live));
       if (missing.length === unique.length) {
         const hasCatalogRequest = unique.some((s) => lookupCatalogItem(s) !== undefined);
@@ -207,6 +215,9 @@ export async function loadQuotes(
       }
       return { quotes: live, freshLiveQuotes: live, unavailableSymbols: [] };
     } catch (err) {
+      if (signal?.aborted) {
+        return { quotes: {}, freshLiveQuotes: {}, unavailableSymbols: [] };
+      }
       const fb = buildFallbackQuotes(unique, cachedQuotes, {
         allowDemoForCatalog: true,
         allowDemoForNonCatalog: false,
@@ -229,7 +240,7 @@ export async function loadQuotes(
 
     if (krakenSymbols.length > 0) {
       try {
-        const liveCrypto = await fetchKrakenQuotes(krakenSymbols, fetchFn);
+        const liveCrypto = await fetchKrakenQuotes(krakenSymbols, fetchFn, Date.now(), undefined, signal);
         freshLiveQuotes = liveCrypto;
         Object.assign(quotes, liveCrypto);
 
@@ -249,6 +260,9 @@ export async function loadQuotes(
           };
         }
       } catch (err) {
+        if (signal?.aborted) {
+          return { quotes: {}, freshLiveQuotes: {}, unavailableSymbols: [] };
+        }
         const msg = err instanceof Error ? err.message : String(err);
         const fb = buildFallbackQuotes(krakenSymbols, cachedQuotes);
         Object.assign(quotes, fb.quotes);
@@ -272,14 +286,26 @@ export async function loadChart(
   range: ChartRange,
   settings: AppSettings,
   fetchFn: typeof fetch = fetch,
+  signal?: AbortSignal,
 ): Promise<ChartFetchResult> {
   const normalized = normalizeSymbol(symbol);
 
   if (settings.dataMode === 'worker' && settings.workerUrl) {
     try {
-      const series = await fetchWorkerChart(settings.workerUrl, normalized, range, fetchFn);
+      const series = await fetchWorkerChart(
+        settings.workerUrl,
+        normalized,
+        range,
+        fetchFn,
+        Date.now(),
+        undefined,
+        signal,
+      );
       return { series };
     } catch (err) {
+      if (signal?.aborted) {
+        return { series: emptyWorkerChart(normalized, range) };
+      }
       const isNotFound = err instanceof WorkerRequestError && err.code === 'NOT_FOUND';
       const isCatalog = lookupCatalogItem(normalized) !== undefined;
       if (isNotFound || !isCatalog) {
@@ -306,9 +332,12 @@ export async function loadChart(
 
   if (settings.dataMode === 'browser-direct' && isKrakenSupported(normalized)) {
     try {
-      const series = await fetchKrakenChart(normalized, range, fetchFn);
+      const series = await fetchKrakenChart(normalized, range, fetchFn, Date.now(), undefined, signal);
       return { series };
     } catch (err) {
+      if (signal?.aborted) {
+        return { series: getDemoChart(normalized, range) };
+      }
       const msg = err instanceof Error ? err.message : String(err);
       return {
         series: getDemoChart(normalized, range),
@@ -371,6 +400,7 @@ export async function searchAssets(
   query: string,
   settings: AppSettings,
   fetchFn: typeof fetch = fetch,
+  signal?: AbortSignal,
 ): Promise<SearchAssetsResult> {
   const localVerified: SearchResultItem[] = searchCatalog(query, 10);
   const trimmed = normalizeSymbol(query);
@@ -378,7 +408,13 @@ export async function searchAssets(
   if (settings.dataMode === 'worker' && settings.workerUrl && query.trim().length >= 1) {
     let remoteError: string | undefined;
     try {
-      const remote = await searchWorkerTradables(settings.workerUrl, query.trim(), fetchFn);
+      const remote = await searchWorkerTradables(
+        settings.workerUrl,
+        query.trim(),
+        fetchFn,
+        undefined,
+        signal,
+      );
       const seen = new Set(localVerified.map((m) => m.symbol));
       const extras: SearchResultItem[] = [];
       for (const item of remote) {
@@ -390,6 +426,9 @@ export async function searchAssets(
       // Remote search succeeded: return only verified catalog & Yahoo matches (no synthetic ticker fabrication).
       return { results: [...localVerified, ...extras].slice(0, 12) };
     } catch (err) {
+      if (signal?.aborted) {
+        return { results: localVerified };
+      }
       remoteError =
         err instanceof WorkerRequestError
           ? err.title

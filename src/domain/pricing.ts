@@ -141,6 +141,7 @@ export function resolveQuote(input: RawQuoteInput, nowMs: number = input.fetched
     venueLabel = input.exchange;
   } else {
     // US Equity / ETF: pick the freshest session quote across overnight, post, pre, and regular.
+    const hinted = normalizeMarketStateHint(input.marketStateHint);
     const candidates: SessionCandidate[] = [
       {
         session: 'regular',
@@ -152,33 +153,42 @@ export function resolveQuote(input: RawQuoteInput, nowMs: number = input.fetched
     ];
 
     if (finitePositive(input.preMarketPrice)) {
-      candidates.push({
-        session: 'pre',
-        price: input.preMarketPrice,
-        timestamp: input.preMarketTime ?? input.regularTime,
-        venueLabel: `${input.exchange} Pre-market`,
-        priority: 2,
-      });
+      const hasTime = finitePositive(input.preMarketTime);
+      if (hasTime || hinted === 'pre') {
+        candidates.push({
+          session: 'pre',
+          price: input.preMarketPrice,
+          timestamp: hasTime ? input.preMarketTime! : input.regularTime,
+          venueLabel: `${input.exchange} Pre-market`,
+          priority: 2,
+        });
+      }
     }
 
     if (finitePositive(input.postMarketPrice)) {
-      candidates.push({
-        session: 'post',
-        price: input.postMarketPrice,
-        timestamp: input.postMarketTime ?? input.regularTime,
-        venueLabel: `${input.exchange} After-hours`,
-        priority: 3,
-      });
+      const hasTime = finitePositive(input.postMarketTime);
+      if (hasTime || hinted === 'post') {
+        candidates.push({
+          session: 'post',
+          price: input.postMarketPrice,
+          timestamp: hasTime ? input.postMarketTime! : input.regularTime,
+          venueLabel: `${input.exchange} After-hours`,
+          priority: 3,
+        });
+      }
     }
 
     if (finitePositive(input.overnightPrice)) {
-      candidates.push({
-        session: 'overnight',
-        price: input.overnightPrice,
-        timestamp: input.overnightTime ?? input.postMarketTime ?? input.regularTime,
-        venueLabel: 'Blue Ocean ATS · 23/5',
-        priority: 4,
-      });
+      const hasTime = finitePositive(input.overnightTime);
+      if (hasTime || hinted === 'overnight') {
+        candidates.push({
+          session: 'overnight',
+          price: input.overnightPrice,
+          timestamp: hasTime ? input.overnightTime! : (input.postMarketTime ?? input.regularTime),
+          venueLabel: 'Blue Ocean ATS · 23/5',
+          priority: 4,
+        });
+      }
     }
 
     candidates.sort((a, b) => {
@@ -192,7 +202,6 @@ export function resolveQuote(input: RawQuoteInput, nowMs: number = input.fetched
     venueLabel = winner.venueLabel;
 
     const clockSession = classifyTradingSession(nowMs, input.assetClass);
-    const hinted = normalizeMarketStateHint(input.marketStateHint);
 
     // On weekends / closed windows, distinguish current market status ('closed') from the last trade's venue
     // even when upstream omits an explicit marketStateHint (such as Yahoo's v8 fallback).

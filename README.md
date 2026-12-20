@@ -79,12 +79,14 @@ npx wrangler login
 npx wrangler deploy
 ```
 
-1. Copy the printed `https://stock-tracker-24h-proxy.<subdomain>.workers.dev` URL.
-2. Open **Settings** (gear icon) in the app, paste the Worker URL, click **Test**, then **Save**.
-3. Optional: bake the URL into your static GitHub Pages build by creating `.env.local` (see
+1. Review `ALLOWED_ORIGINS` in [worker/wrangler.toml](worker/wrangler.toml) before deploying: replace
+   `https://gueladjo.github.io` with your own GitHub Pages origin (`https://<user>.github.io`) if you
+   are deploying a fork.
+2. Copy the printed `https://stock-tracker-24h-proxy.<subdomain>.workers.dev` URL (you can open
+   `/api/health` directly in a browser or via `curl` to verify deployment).
+3. Open **Settings** (gear icon) in the app, paste the Worker URL, click **Test**, then **Save**.
+4. Optional: bake the URL into your static GitHub Pages build by creating `.env.local` (see
    [.env.example](.env.example)) with `VITE_WORKER_URL=https://...` before running `npm run deploy`.
-4. Recommended: restrict `ALLOWED_ORIGINS` in [worker/wrangler.toml](worker/wrangler.toml) to your
-   GitHub Pages origin (`https://<user>.github.io`) before deploying.
 
 See [doc/market-data.md](doc/market-data.md#cloudflare-worker-proxy) for endpoint contracts and
 fallback behavior.

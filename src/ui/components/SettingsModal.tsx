@@ -60,6 +60,7 @@ function SettingsModalDialog({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const healthAbortRef = useRef<AbortController | null>(null);
   const currentOrigin =
     typeof window !== 'undefined' && window.location?.origin
       ? window.location.origin
@@ -101,6 +102,7 @@ function SettingsModalDialog({
     window.addEventListener('keydown', onKeyDown);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
+      healthAbortRef.current?.abort();
       previouslyFocused?.focus();
     };
   }, [onClose]);
@@ -137,10 +139,14 @@ function SettingsModalDialog({
       });
       return;
     }
+    healthAbortRef.current?.abort();
+    const controller = new AbortController();
+    healthAbortRef.current = controller;
     setTesting(true);
     setHealthStatus(null);
     try {
-      const info = await checkWorkerHealth(cleaned);
+      const info = await checkWorkerHealth(cleaned, fetch, undefined, controller.signal);
+      if (controller.signal.aborted) return;
       if (info.upstreamOk === false) {
         setHealthStatus({
           tone: 'warn',
@@ -159,6 +165,7 @@ function SettingsModalDialog({
         });
       }
     } catch (err) {
+      if (controller.signal.aborted) return;
       if (err instanceof WorkerRequestError) {
         setHealthStatus({
           tone: 'err',
@@ -174,7 +181,9 @@ function SettingsModalDialog({
         });
       }
     } finally {
-      setTesting(false);
+      if (!controller.signal.aborted) {
+        setTesting(false);
+      }
     }
   };
 

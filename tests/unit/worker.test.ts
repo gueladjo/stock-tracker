@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { handleWorkerRequest } from '../../worker/src/index';
-import { resetCrumbCache } from '../../worker/src/yahoo';
+import { normalizeYahooQuoteRecord, resetCrumbCache } from '../../worker/src/yahoo';
 
 function jsonRes(body: unknown, status = 200, headers?: Record<string, string>): Response {
   return new Response(JSON.stringify(body), {
@@ -27,6 +27,22 @@ describe('Cloudflare Worker proxy', () => {
       { ALLOWED_ORIGINS: 'https://user.github.io' },
     );
     expect(blockedRes.status).toBe(403);
+
+    // Direct health checks with no Origin header succeed without emitting ACAO,
+    // while data routes still require an allowed Origin when ALLOWED_ORIGINS is restricted.
+    const directHealth = await handleWorkerRequest(new Request('https://worker.test/api/health'), {
+      ALLOWED_ORIGINS: 'https://user.github.io',
+    });
+    expect(directHealth.status).toBe(200);
+    expect(directHealth.headers.get('Access-Control-Allow-Origin')).toBeNull();
+
+    const directQuotes = await handleWorkerRequest(
+      new Request('https://worker.test/api/quotes?symbols=META'),
+      {
+        ALLOWED_ORIGINS: 'https://user.github.io',
+      },
+    );
+    expect(directQuotes.status).toBe(403);
   });
 
   it('normalizes Yahoo v7 quotes including overnightMarketPrice (Blue Ocean ATS)', async () => {
@@ -332,5 +348,32 @@ describe('Cloudflare Worker proxy', () => {
     );
     expect(quotesHtmlRes.status).toBe(502);
     expect(((await quotesHtmlRes.json()) as { code: string }).code).toBe('UPSTREAM_ERROR');
+  });
+
+  it('normalizes Yahoo v7 percentage dividendYield and decimal trailingAnnualDividendYield without 100x distortion', () => {
+    const nvda = normalizeYahooQuoteRecord({
+      symbol: 'NVDA',
+      quoteType: 'EQUITY',
+      regularMarketPrice: 141.22,
+      dividendYield: 0.03,
+      trailingAnnualDividendYield: 0.0003,
+    });
+    expect(nvda?.dividendYield).toBeCloseTo(0.03, 4);
+
+    const meta = normalizeYahooQuoteRecord({
+      symbol: 'META',
+      quoteType: 'EQUITY',
+      regularMarketPrice: 712.46,
+      trailingAnnualDividendYield: 0.0029,
+    });
+    expect(meta?.dividendYield).toBeCloseTo(0.29, 4);
+
+    const highYieldEtf = normalizeYahooQuoteRecord({
+      symbol: 'MSTY',
+      quoteType: 'ETF',
+      regularMarketPrice: 24.5,
+      trailingAnnualDividendYield: 0.35,
+    });
+    expect(highYieldEtf?.dividendYield).toBeCloseTo(35, 4);
   });
 });

@@ -364,4 +364,28 @@ describe('market data providers and orchestrator', () => {
     expect(res.unavailableSymbols).toEqual([]);
     expect(res.issue).toBeUndefined();
   });
+
+  it('aborts hung Kraken requests after timeout and respects caller AbortSignal cancellation', async () => {
+    const hangingFetch: typeof fetch = (_input, init) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(new DOMException('The operation was aborted.', 'AbortError'));
+        });
+      });
+
+    await expect(fetchKrakenQuotes(['BTC-USD'], hangingFetch, DEMO_NOW_MS, 25)).rejects.toThrow(/timed out/i);
+
+    const controller = new AbortController();
+    const pending = loadQuotes(
+      ['META'],
+      { ...defaultSettings('https://proxy.example.workers.dev'), dataMode: 'worker' },
+      hangingFetch,
+      {},
+      controller.signal,
+    );
+    controller.abort();
+    const aborted = await pending;
+    expect(aborted.issue).toBeUndefined();
+    expect(aborted.quotes).toEqual({});
+  });
 });

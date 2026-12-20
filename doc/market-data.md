@@ -115,11 +115,16 @@ Massive/Polygon, and Twelve Data REST endpoints) blocks direct browser requests 
    attribute the post-to-overnight transition to the `overnight` band and curve so stitched overnight
    action renders visibly.
 3. **CORS allowlist & exception safety**: Controlled by `ALLOWED_ORIGINS` in `worker/wrangler.toml`
-   (comma-separated origins or `*`). Disallowed origins receive HTTP `403`. Unexpected Worker runtime
+   (comma-separated origins or `*`, including `127.0.0.1` and `localhost` for ports `4173`/`5173`).
+   Disallowed origins receive HTTP `403`; direct `GET /` and `/api/health` checks with no `Origin`
+   header succeed without emitting `Access-Control-Allow-Origin`. Unexpected Worker runtime
    exceptions are caught at the top level and returned as JSON `500` with CORS headers so the browser
    never hides errors behind an opaque CORS failure.
-4. **Client timeout & error classification**: `src/data/providers/worker.ts` enforces a 10s request
-   timeout and maps `403`, `404`, `502/503/429`, timeouts, invalid JSON, and network/CORS errors into
-   structured `WorkerRequestError` / `DataIssue` objects with plain-English titles and recovery hints.
-   Settings' **Test** button probes `/api/health?probe=1` to verify both Worker reachability and live
-   Yahoo upstream health in one step.
+4. **Client & upstream timeouts / cancellation**: Both `src/data/providers/worker.ts` and
+   `src/data/providers/kraken.ts` enforce a 10s request timeout and honor `AbortSignal` cancellation
+   from React effects on symbol/range switches and re-polls. Inside `worker/src/yahoo.ts`, upstream
+   cookie/crumb auth times out at 3.5s and Yahoo data requests at 6.5s so `v8` fallback completes
+   within the client's 10s budget. Worker errors map `403`, `404`, `502/503/429`, timeouts, invalid
+   JSON, and network/CORS errors into structured `WorkerRequestError` / `DataIssue` objects with
+   plain-English titles and recovery hints. Settings' **Test** button probes `/api/health?probe=1`
+   to verify both Worker reachability and live Yahoo upstream health in one step.

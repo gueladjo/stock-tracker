@@ -153,14 +153,15 @@ export function useTrackerStore(routeSymbol?: string, extraSymbols: readonly str
   // Fetch quotes whenever tracked symbols, data settings, or manual refresh change.
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
     const settings = stateRef.current.settings;
     const cachedQuotes = stateRef.current.cachedQuotes;
 
     const run = async () => {
       if (settings.dataMode !== 'demo') setQuotesLoading(true);
       const list = symbolsKey ? symbolsKey.split(',') : [];
-      const result = await loadQuotes(list, settings, fetch, cachedQuotes);
-      if (cancelled) return;
+      const result = await loadQuotes(list, settings, fetch, cachedQuotes, controller.signal);
+      if (cancelled || controller.signal.aborted) return;
 
       setQuotes((prev) => {
         const next = { ...prev, ...result.quotes };
@@ -186,18 +187,20 @@ export function useTrackerStore(routeSymbol?: string, extraSymbols: readonly str
     void run();
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [symbolsKey, quotesFetchKey, state.settings.dataMode, state.settings.workerUrl, refreshNonce]);
 
   // Fetch chart whenever selectedSymbol, activeRange, data settings, or manual refresh change.
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
     const settings = stateRef.current.settings;
 
     const run = async () => {
       if (settings.dataMode !== 'demo') setChartLoading(true);
-      const result = await loadChart(selectedSymbol, activeRange, settings);
-      if (cancelled) return;
+      const result = await loadChart(selectedSymbol, activeRange, settings, fetch, controller.signal);
+      if (cancelled || controller.signal.aborted) return;
       setChart(result.series);
       setChartIssue(result.issue ?? null);
       setChartLoading(false);
@@ -206,6 +209,7 @@ export function useTrackerStore(routeSymbol?: string, extraSymbols: readonly str
     void run();
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [selectedSymbol, activeRange, state.settings.dataMode, state.settings.workerUrl, refreshNonce]);
 

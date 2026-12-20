@@ -47,15 +47,17 @@ export function SearchBar({ settings, followedSymbols, inputRef, onSelect, onTog
     }
 
     let cancelled = false;
+    const controller = new AbortController();
     const handle = window.setTimeout(() => {
-      void searchAssets(query, settings).then((res) => {
-        if (cancelled) return;
+      void searchAssets(query, settings, fetch, controller.signal).then((res) => {
+        if (cancelled || controller.signal.aborted) return;
         setRemoteState({ query, results: res.results, error: res.remoteError });
       });
     }, 110);
 
     return () => {
       cancelled = true;
+      controller.abort();
       window.clearTimeout(handle);
     };
   }, [query, trimmedQuery, isWorkerSearch, settings]);
