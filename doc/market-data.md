@@ -67,7 +67,9 @@ Client in `src/data/providers/worker.ts`; proxy implementation in `worker/src/in
 `worker/src/yahoo.ts`.
 
 If a worker call fails or times out, `marketService.ts` returns deterministic fallback data alongside
-an explicit user-visible `warning` banner rather than crashing or clearing the screen.
+a structured visual `DataIssue` alert (`role="alert"`) and flips the top-bar status chip from green to
+red/amber with **Retry**, **Settings**, and **Use Demo** actions rather than crashing or silently
+misleading the user.
 
 ## Cloudflare Worker proxy
 
@@ -76,22 +78,31 @@ Massive/Polygon, and Twelve Data REST endpoints) blocks direct browser requests 
 
 ### Worker endpoints
 
-| Route             | Query params                                         | Response                              | Cache             |
-| ----------------- | ---------------------------------------------------- | ------------------------------------- | ----------------- |
-| `GET /api/health` | —                                                    | `{ ok: true, service, version }`      | 60s               |
-| `GET /api/quotes` | `symbols=META,NVDA,BTC-USD` (max 40)                 | `{ quotes: NormalizedWorkerQuote[] }` | 15s               |
-| `GET /api/chart`  | `symbol=META&range=1D\|5D\|1M\|6M\|YTD\|1Y\|5Y\|MAX` | `NormalizedWorkerChart`               | 20s (`1D`) / 120s |
-| `GET /api/search` | `q=meta`                                             | `{ results: NormalizedSearchItem[] }` | 300s              |
+| Route             | Query params                                         | Response                                                                                                            | Cache             |
+| ----------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ----------------- |
+| `GET /api/health` | optional `probe=1`                                   | `{ ok: true, service, version }` (with `probe=1`, adds live `upstreamOk`, `upstreamSample`, or `upstreamDetail`)    | 60s (0s on probe) |
+| `GET /api/quotes` | `symbols=META,NVDA,BTC-USD` (max 40)                 | `{ quotes: NormalizedWorkerQuote[] }`, or `502` `{ code: 'UPSTREAM_ERROR', detail }` when all upstream fetches fail | 15s               |
+| `GET /api/chart`  | `symbol=META&range=1D\|5D\|1M\|6M\|YTD\|1Y\|5Y\|MAX` | `NormalizedWorkerChart`, or `404`/`502` structured error JSON                                                       | 20s (`1D`) / 120s |
+| `GET /api/search` | `q=meta`                                             | `{ results: NormalizedSearchItem[] }`                                                                               | 300s              |
 
-### Upstream Yahoo Finance handling (`worker/src/yahoo.ts`)
+### Upstream Yahoo Finance handling and error diagnostics (`worker/src/yahoo.ts`, `src/data/providers/worker.ts`)
 
 1. **Quotes**: Acquires a Yahoo cookie + crumb (cached in worker isolate memory for 30 minutes) and
    queries `query2.finance.yahoo.com/v7/finance/quote` requesting `overnightMarketPrice`,
    `overnightMarketChange`, `overnightMarketChangePercent`, `overnightMarketTime`, `preMarket*`,
    `postMarket*`, `regularMarket*`, and key quote stats. If `v7` auth fails or is throttled, it falls
    back automatically to `query1.finance.yahoo.com/v8/finance/chart/{symbol}?range=1d&interval=5m&includePrePost=true`.
+   If all upstream requests fail, `/api/quotes` returns HTTP `502` with `{ code: 'UPSTREAM_ERROR', detail }`
+   instead of a silent empty `200`.
 2. **Charts**: Queries `v8/finance/chart/{symbol}` with `includePrePost=true` on `1D`/`5D`. On `1D`
    equity/ETF charts, if the quote endpoint reports a newer `overnightPrice` timestamp than the last
    chart bar, that overnight tick is appended to the series so the 24h chart plots overnight action.
-3. **CORS allowlist**: Controlled by `ALLOWED_ORIGINS` in `worker/wrangler.toml` (comma-separated
-   origins or `*`). Disallowed origins receive HTTP `403`.
+3. **CORS allowlist & exception safety**: Controlled by `ALLOWED_ORIGINS` in `worker/wrangler.toml`
+   (comma-separated origins or `*`). Disallowed origins receive HTTP `403`. Unexpected Worker runtime
+   exceptions are caught at the top level and returned as JSON `500` with CORS headers so the browser
+   never hides errors behind an opaque CORS failure.
+4. **Client timeout & error classification**: `src/data/providers/worker.ts` enforces a 10s request
+   timeout and maps `403`, `404`, `502/503/429`, timeouts, invalid JSON, and network/CORS errors into
+   structured `WorkerRequestError` / `DataIssue` objects with plain-English titles and recovery hints.
+   Settings' **Test** button probes `/api/health?probe=1` to verify both Worker reachability and live
+   Yahoo upstream health in one step.

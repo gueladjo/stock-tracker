@@ -153,4 +153,47 @@ describe('Cloudflare Worker proxy', () => {
     );
     expect(badRange.status).toBe(400);
   });
+
+  it('returns HTTP 502 with CORS headers when upstream Yahoo fails and supports /api/health?probe=1', async () => {
+    const downFetch: typeof fetch = async () => new Response('rate limited', { status: 429 });
+
+    const quoteRes = await handleWorkerRequest(
+      new Request('https://worker.test/api/quotes?symbols=META'),
+      { ALLOWED_ORIGINS: '*' },
+      downFetch,
+    );
+    expect(quoteRes.status).toBe(502);
+    expect(quoteRes.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    const quoteBody = (await quoteRes.json()) as { code: string; detail?: string };
+    expect(quoteBody.code).toBe('UPSTREAM_ERROR');
+    expect(quoteBody.detail).toContain('429');
+
+    const probeRes = await handleWorkerRequest(
+      new Request('https://worker.test/api/health?probe=1'),
+      { ALLOWED_ORIGINS: '*' },
+      downFetch,
+    );
+    expect(probeRes.status).toBe(200);
+    const probeBody = (await probeRes.json()) as {
+      ok: boolean;
+      upstreamOk: boolean;
+      upstreamDetail?: string;
+    };
+    expect(probeBody.ok).toBe(true);
+    expect(probeBody.upstreamOk).toBe(false);
+    expect(probeBody.upstreamDetail).toContain('429');
+  });
+
+  it('returns CORS-enabled JSON 500 on unexpected Worker exceptions', async () => {
+    const brokenReq = {
+      method: 'GET',
+      url: 'not a valid url',
+      headers: new Headers({ Origin: 'https://user.github.io' }),
+    } as unknown as Request;
+    const res = await handleWorkerRequest(brokenReq, { ALLOWED_ORIGINS: '*' });
+    expect(res.status).toBe(500);
+    expect(res.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    const body = (await res.json()) as { code: string };
+    expect(body.code).toBe('INTERNAL_ERROR');
+  });
 });

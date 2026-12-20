@@ -80,9 +80,15 @@ function TrackerWorkspace() {
 
   const dataBadge =
     settings.dataMode === 'worker'
-      ? { label: 'Live · Worker', cls: 'status-chip--live' }
+      ? store.issue?.source === 'worker'
+        ? store.issue.severity === 'error'
+          ? { label: 'Worker Error', cls: 'status-chip--error' }
+          : { label: 'Worker Degraded', cls: 'status-chip--warn' }
+        : { label: 'Live · Worker', cls: 'status-chip--live' }
       : settings.dataMode === 'browser-direct'
-        ? { label: 'Live Crypto · Demo Stocks', cls: 'status-chip--hybrid' }
+        ? store.issue?.source === 'kraken'
+          ? { label: 'Crypto Feed Error', cls: 'status-chip--error' }
+          : { label: 'Live Crypto · Demo Stocks', cls: 'status-chip--hybrid' }
         : { label: 'Demo Data', cls: 'status-chip--demo' };
 
   const activeInfo = activeQuote ?? fallbackTradableInfo(selectedSymbol);
@@ -156,12 +162,37 @@ function TrackerWorkspace() {
         </div>
       </header>
 
-      {store.warning && (
-        <div className="warning-banner" role="status">
-          <span>{store.warning}</span>
-          <button type="button" className="text-btn" onClick={() => setSettingsOpen(true)}>
-            Settings
-          </button>
+      {store.issue && (
+        <div
+          className={`alert-banner alert-banner--${store.issue.severity}`}
+          role={store.issue.severity === 'error' ? 'alert' : 'status'}
+          data-testid="data-issue-banner"
+        >
+          <div className="alert-banner__icon" aria-hidden="true">
+            {store.issue.severity === 'error' ? '!' : 'i'}
+          </div>
+          <div className="alert-banner__content">
+            <strong className="alert-banner__title">{store.issue.title}</strong>
+            <p className="alert-banner__message">{store.issue.message}</p>
+            {store.issue.hint && <p className="alert-banner__hint">{store.issue.hint}</p>}
+          </div>
+          <div className="alert-banner__actions">
+            <button type="button" className="alert-btn alert-btn--primary" onClick={store.refreshNow}>
+              Retry
+            </button>
+            <button type="button" className="alert-btn" onClick={() => setSettingsOpen(true)}>
+              Settings
+            </button>
+            {settings.dataMode === 'worker' && (
+              <button
+                type="button"
+                className="alert-btn"
+                onClick={() => store.updateSettings({ dataMode: 'demo' })}
+              >
+                Use Demo
+              </button>
+            )}
+          </div>
         </div>
       )}
 

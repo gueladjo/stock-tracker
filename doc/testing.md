@@ -65,3 +65,5 @@ port `4174` (non-conflicting with `test:e2e` on `4173`), producing:
 - `05-desktop-settings.png` — Settings, Data Source, and JSON Backup dialog.
 - `06-mobile-meta-24h.png` — iPhone 13 PWA asset view with bottom navigation bar.
 - `07-mobile-watchlist.png` — iPhone 13 PWA Following watchlist view.
+- `08-desktop-worker-error.png` — Desktop visual alert banner and red `Worker Error` status chip when
+  a Cloudflare Worker returns HTTP `502`.

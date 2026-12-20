@@ -11,10 +11,46 @@ import type {
   TradingSession,
 } from '@/domain/types';
 
+export const DEFAULT_WORKER_TIMEOUT_MS = 10_000;
+
+export type WorkerErrorCode =
+  | 'NETWORK_OR_CORS'
+  | 'TIMEOUT'
+  | 'CORS_FORBIDDEN'
+  | 'NOT_FOUND'
+  | 'UPSTREAM_ERROR'
+  | 'SERVER_ERROR'
+  | 'INVALID_RESPONSE';
+
+export class WorkerRequestError extends Error {
+  readonly code: WorkerErrorCode;
+  readonly title: string;
+  readonly hint: string;
+  readonly httpStatus?: number;
+
+  constructor(opts: {
+    code: WorkerErrorCode;
+    title: string;
+    message: string;
+    hint: string;
+    httpStatus?: number;
+  }) {
+    super(opts.message);
+    this.name = 'WorkerRequestError';
+    this.code = opts.code;
+    this.title = opts.title;
+    this.hint = opts.hint;
+    this.httpStatus = opts.httpStatus;
+  }
+}
+
 export interface WorkerHealthResponse {
   ok: boolean;
   service: string;
   version: string;
+  upstreamOk?: boolean;
+  upstreamSample?: { symbol: string; regularPrice: number; overnightPrice?: number };
+  upstreamDetail?: string;
 }
 
 interface WorkerQuotePayload {
@@ -68,19 +104,159 @@ function cleanBaseUrl(url: string): string {
   return url.trim().replace(/\/+$/, '');
 }
 
+function currentOriginHint(): string {
+  if (typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null') {
+    return window.location.origin;
+  }
+  return 'your site origin';
+}
+
+async function readErrorBody(res: Response): Promise<{ error?: string; detail?: string; code?: string }> {
+  try {
+    const data = (await res.json()) as { error?: unknown; detail?: unknown; code?: unknown };
+    return {
+      error: typeof data.error === 'string' ? data.error : undefined,
+      detail: typeof data.detail === 'string' ? data.detail : undefined,
+      code: typeof data.code === 'string' ? data.code : undefined,
+    };
+  } catch {
+    return {};
+  }
+}
+
+function classifyHttpError(
+  status: number,
+  body: { error?: string; detail?: string; code?: string },
+  endpointLabel: string,
+): WorkerRequestError {
+  const origin = currentOriginHint();
+  const detailText = body.detail ? ` (${body.detail})` : '';
+
+  if (status === 403) {
+    return new WorkerRequestError({
+      code: 'CORS_FORBIDDEN',
+      httpStatus: status,
+      title: 'Cloudflare Worker blocked this site (HTTP 403)',
+      message: body.error ?? 'The Worker rejected this browser origin.',
+      hint: `Add "${origin}" (or "*") to ALLOWED_ORIGINS in worker/wrangler.toml and run \`npx wrangler deploy\`.`,
+    });
+  }
+
+  if (status === 404) {
+    return new WorkerRequestError({
+      code: 'NOT_FOUND',
+      httpStatus: status,
+      title: `Cloudflare Worker ${endpointLabel} not found (HTTP 404)`,
+      message: body.error ? `${body.error}${detailText}` : `Endpoint returned 404 Not Found.`,
+      hint: 'Check that your Worker URL points to the root `https://<name>.<subdomain>.workers.dev` without `/api/...` at the end.',
+    });
+  }
+
+  if (
+    status === 429 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    body.code === 'UPSTREAM_ERROR'
+  ) {
+    return new WorkerRequestError({
+      code: 'UPSTREAM_ERROR',
+      httpStatus: status,
+      title: `Cloudflare Worker reached, but market feed failed (HTTP ${status})`,
+      message: `${body.error ?? 'Upstream Yahoo Finance request failed'}${detailText}.`,
+      hint: 'Your Cloudflare Worker is deployed, but Yahoo Finance rate-limited or failed the request. Click Retry shortly or switch to Demo / Live Crypto.',
+    });
+  }
+
+  return new WorkerRequestError({
+    code: 'SERVER_ERROR',
+    httpStatus: status,
+    title: `Cloudflare Worker error (HTTP ${status})`,
+    message: `${body.error ?? `Unexpected HTTP ${status} from Worker`}${detailText}.`,
+    hint: 'Check the Worker logs in the Cloudflare dashboard (`npx wrangler tail`) and verify your deployment.',
+  });
+}
+
+async function fetchWorkerJson<T>(
+  url: string,
+  endpointLabel: string,
+  fetchFn: typeof fetch,
+  timeoutMs = DEFAULT_WORKER_TIMEOUT_MS,
+): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  let res: Response;
+  try {
+    res = await fetchFn(url, { signal: controller.signal });
+  } catch (err) {
+    clearTimeout(timer);
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new WorkerRequestError({
+        code: 'TIMEOUT',
+        title: 'Cloudflare Worker timed out',
+        message: `The Worker did not respond within ${Math.round(timeoutMs / 1000)}s.`,
+        hint: 'Check your internet connection, verify the Worker URL in Settings, or check Cloudflare status.',
+      });
+    }
+    const origin = currentOriginHint();
+    throw new WorkerRequestError({
+      code: 'NETWORK_OR_CORS',
+      title: 'Could not reach Cloudflare Worker',
+      message:
+        'The browser could not connect to your Worker URL (network error, wrong domain, or blocked by CORS).',
+      hint: `Confirm the URL in Settings, verify \`npx wrangler deploy\` succeeded, and ensure ALLOWED_ORIGINS includes "${origin}" (or "*").`,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (!res.ok) {
+    const errBody = await readErrorBody(res);
+    throw classifyHttpError(res.status, errBody, endpointLabel);
+  }
+
+  try {
+    return (await res.json()) as T;
+  } catch {
+    throw new WorkerRequestError({
+      code: 'INVALID_RESPONSE',
+      httpStatus: res.status,
+      title: 'Cloudflare Worker returned invalid JSON',
+      message:
+        'The URL responded with non-JSON content (it may point to a webpage instead of the Worker API).',
+      hint: 'Verify the Worker URL points to your `stock-tracker-24h-proxy` Workers deployment.',
+    });
+  }
+}
+
 export async function checkWorkerHealth(
   workerUrl: string,
   fetchFn: typeof fetch = fetch,
+  timeoutMs = DEFAULT_WORKER_TIMEOUT_MS,
 ): Promise<WorkerHealthResponse> {
   const base = cleanBaseUrl(workerUrl);
-  const res = await fetchFn(`${base}/api/health`);
-  if (!res.ok) throw new Error(`Worker health check failed (HTTP ${res.status})`);
-  const data = (await res.json()) as Partial<WorkerHealthResponse>;
-  if (!data.ok) throw new Error('Worker returned unhealthy status');
+  const data = await fetchWorkerJson<Partial<WorkerHealthResponse>>(
+    `${base}/api/health?probe=1`,
+    'health check',
+    fetchFn,
+    timeoutMs,
+  );
+  if (!data.ok) {
+    throw new WorkerRequestError({
+      code: 'INVALID_RESPONSE',
+      title: 'Unexpected Worker health response',
+      message: 'The endpoint did not report `{ ok: true }`.',
+      hint: 'Verify the URL points to the included `worker/` Cloudflare Worker deployment.',
+    });
+  }
   return {
     ok: true,
-    service: typeof data.service === 'string' ? data.service : 'stock-tracker-worker',
+    service: typeof data.service === 'string' ? data.service : 'stock-tracker-24h-proxy',
     version: typeof data.version === 'string' ? data.version : 'unknown',
+    upstreamOk: typeof data.upstreamOk === 'boolean' ? data.upstreamOk : undefined,
+    upstreamSample: data.upstreamSample,
+    upstreamDetail: typeof data.upstreamDetail === 'string' ? data.upstreamDetail : undefined,
   };
 }
 
@@ -89,18 +265,25 @@ export async function fetchWorkerQuotes(
   symbols: readonly string[],
   fetchFn: typeof fetch = fetch,
   nowMs = Date.now(),
+  timeoutMs = DEFAULT_WORKER_TIMEOUT_MS,
 ): Promise<Record<string, Quote>> {
   const cleaned = [...new Set(symbols.map(normalizeSymbol).filter(Boolean))];
   if (cleaned.length === 0) return {};
 
   const base = cleanBaseUrl(workerUrl);
-  const res = await fetchFn(`${base}/api/quotes?symbols=${encodeURIComponent(cleaned.join(','))}`);
-  if (!res.ok) {
-    throw new Error(`Worker quotes failed (HTTP ${res.status})`);
-  }
-  const body = (await res.json()) as { quotes?: WorkerQuotePayload[]; error?: string };
+  const body = await fetchWorkerJson<{ quotes?: WorkerQuotePayload[]; error?: string }>(
+    `${base}/api/quotes?symbols=${encodeURIComponent(cleaned.join(','))}`,
+    'quotes endpoint',
+    fetchFn,
+    timeoutMs,
+  );
   if (!Array.isArray(body.quotes)) {
-    throw new Error(body.error ?? 'Malformed worker quotes response');
+    throw new WorkerRequestError({
+      code: 'INVALID_RESPONSE',
+      title: 'Malformed Worker quotes response',
+      message: body.error ?? 'Worker response is missing a `quotes` array.',
+      hint: 'Redeploy the latest `worker/` code with `npx wrangler deploy`.',
+    });
   }
 
   const out: Record<string, Quote> = {};
@@ -165,18 +348,23 @@ export async function fetchWorkerChart(
   range: ChartRange,
   fetchFn: typeof fetch = fetch,
   nowMs = Date.now(),
+  timeoutMs = DEFAULT_WORKER_TIMEOUT_MS,
 ): Promise<ChartSeries> {
   const normalized = normalizeSymbol(symbol);
   const base = cleanBaseUrl(workerUrl);
-  const res = await fetchFn(
+  const body = await fetchWorkerJson<WorkerChartPayload>(
     `${base}/api/chart?symbol=${encodeURIComponent(normalized)}&range=${encodeURIComponent(range)}`,
+    'chart endpoint',
+    fetchFn,
+    timeoutMs,
   );
-  if (!res.ok) {
-    throw new Error(`Worker chart failed (HTTP ${res.status})`);
-  }
-  const body = (await res.json()) as WorkerChartPayload;
   if (!Array.isArray(body.points) || body.points.length === 0) {
-    throw new Error(`Worker returned no chart points for ${normalized}`);
+    throw new WorkerRequestError({
+      code: 'UPSTREAM_ERROR',
+      title: `No chart data for ${normalized}`,
+      message: `Worker returned an empty price series for ${normalized} (${range}).`,
+      hint: 'Verify the ticker symbol is valid on Yahoo Finance or try another time range.',
+    });
   }
 
   const fallback = fallbackTradableInfo(normalized);
@@ -207,11 +395,15 @@ export async function searchWorkerTradables(
   workerUrl: string,
   query: string,
   fetchFn: typeof fetch = fetch,
+  timeoutMs = DEFAULT_WORKER_TIMEOUT_MS,
 ): Promise<TradableInfo[]> {
   const base = cleanBaseUrl(workerUrl);
-  const res = await fetchFn(`${base}/api/search?q=${encodeURIComponent(query)}`);
-  if (!res.ok) throw new Error(`Worker search failed (HTTP ${res.status})`);
-  const body = (await res.json()) as { results?: TradableInfo[] };
+  const body = await fetchWorkerJson<{ results?: TradableInfo[] }>(
+    `${base}/api/search?q=${encodeURIComponent(query)}`,
+    'search endpoint',
+    fetchFn,
+    timeoutMs,
+  );
   if (!Array.isArray(body.results)) return [];
   return body.results
     .filter((item) => item && typeof item.symbol === 'string')

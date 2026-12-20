@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { loadChart, loadQuotes } from '@/data/marketService';
+import { loadChart, loadQuotes, type DataIssue } from '@/data/marketService';
 import { getDemoChart, getDemoQuotes } from '@/data/providers/demo';
 import { fallbackTradableInfo, getRelatedSymbols, normalizeSymbol } from '@/domain/catalog';
 import type {
@@ -37,7 +37,7 @@ export interface TrackerStore {
   chart: ChartSeries;
   quotesLoading: boolean;
   chartLoading: boolean;
-  warning: string | null;
+  issue: DataIssue | null;
   lastRefreshedAt: number | null;
   hasRollback: boolean;
   rollbackSavedAt: number | null;
@@ -74,7 +74,8 @@ export function useTrackerStore(routeSymbol?: string): TrackerStore {
   const [chart, setChart] = useState<ChartSeries>(() => getDemoChart(selectedSymbol, '1D'));
   const [quotesLoading, setQuotesLoading] = useState(false);
   const [chartLoading, setChartLoading] = useState(false);
-  const [warning, setWarning] = useState<string | null>(null);
+  const [quotesIssue, setQuotesIssue] = useState<DataIssue | null>(null);
+  const [chartIssue, setChartIssue] = useState<DataIssue | null>(null);
   const [lastRefreshedAt, setLastRefreshedAt] = useState<number | null>(null);
   const [refreshNonce, setRefreshNonce] = useState(0);
   const [rollbackMeta, setRollbackMeta] = useState<{ savedAt: number } | null>(() => {
@@ -116,12 +117,12 @@ export function useTrackerStore(routeSymbol?: string): TrackerStore {
       if (cancelled) return;
 
       setQuotes((prev) => ({ ...prev, ...result.quotes }));
-      setWarning(result.warning ?? null);
+      setQuotesIssue(result.issue ?? null);
       setLastRefreshedAt(Date.now());
       setQuotesLoading(false);
 
       // Persist fresh non-demo quotes into localStorage cache for offline startup resilience.
-      if (settings.dataMode !== 'demo' && !result.warning) {
+      if (settings.dataMode !== 'demo' && !result.issue) {
         setState((prev) => ({
           ...prev,
           cachedQuotes: { ...prev.cachedQuotes, ...result.quotes },
@@ -145,7 +146,7 @@ export function useTrackerStore(routeSymbol?: string): TrackerStore {
       const result = await loadChart(selectedSymbol, activeRange, settings);
       if (cancelled) return;
       setChart(result.series);
-      if (result.warning) setWarning(result.warning);
+      setChartIssue(result.issue ?? null);
       setChartLoading(false);
     };
 
@@ -271,7 +272,7 @@ export function useTrackerStore(routeSymbol?: string): TrackerStore {
     chart,
     quotesLoading,
     chartLoading,
-    warning,
+    issue: quotesIssue ?? chartIssue,
     lastRefreshedAt,
     hasRollback: rollbackMeta !== null,
     rollbackSavedAt: rollbackMeta?.savedAt ?? null,

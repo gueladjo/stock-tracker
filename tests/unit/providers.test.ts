@@ -71,8 +71,14 @@ describe('market data providers and orchestrator', () => {
   it('calls Worker endpoints and gracefully falls back with a warning on error', async () => {
     const okFetch: typeof fetch = async (input) => {
       const url = String(input);
-      if (url.endsWith('/api/health')) {
-        return mockJsonResponse({ ok: true, service: 'stock-tracker-24h-proxy', version: '1.0.0' });
+      if (url.includes('/api/health')) {
+        return mockJsonResponse({
+          ok: true,
+          service: 'stock-tracker-24h-proxy',
+          version: '1.0.0',
+          upstreamOk: true,
+          upstreamSample: { symbol: 'AAPL', regularPrice: 337.76 },
+        });
       }
       return mockJsonResponse({
         quotes: [
@@ -95,6 +101,7 @@ describe('market data providers and orchestrator', () => {
 
     const health = await checkWorkerHealth('https://proxy.example.workers.dev', okFetch);
     expect(health.ok).toBe(true);
+    expect(health.upstreamOk).toBe(true);
 
     const quotes = await fetchWorkerQuotes(
       'https://proxy.example.workers.dev',
@@ -105,15 +112,36 @@ describe('market data providers and orchestrator', () => {
     expect(quotes.META?.livePrice).toBe(719.25);
     expect(quotes.META?.activeSession).toBe('overnight');
 
-    // Failing worker falls back cleanly in marketService
-    const failingFetch: typeof fetch = async () => mockJsonResponse({ error: 'down' }, 503);
+    // Failing worker returns structured actionable DataIssue with fallback data
+    const failingFetch: typeof fetch = async () =>
+      mockJsonResponse(
+        { error: 'Upstream Yahoo Finance quotes failed', code: 'UPSTREAM_ERROR', detail: 'HTTP 429' },
+        502,
+      );
     const settings = { ...defaultSettings('https://proxy.example.workers.dev'), dataMode: 'worker' as const };
     const fallbackQuotes = await loadQuotes(['META'], settings, failingFetch);
-    expect(fallbackQuotes.warning).toContain('Worker unreachable');
+    expect(fallbackQuotes.issue?.severity).toBe('error');
+    expect(fallbackQuotes.issue?.code).toBe('UPSTREAM_ERROR');
+    expect(fallbackQuotes.issue?.title).toContain('HTTP 502');
     expect(fallbackQuotes.quotes.META?.source).toBe('demo');
 
+    // CORS 403 error maps to ALLOWED_ORIGINS hint
+    const forbiddenFetch: typeof fetch = async () =>
+      mockJsonResponse({ error: 'Origin not allowed', code: 'CORS_FORBIDDEN' }, 403);
+    const forbidden = await loadQuotes(['META'], settings, forbiddenFetch);
+    expect(forbidden.issue?.code).toBe('CORS_FORBIDDEN');
+    expect(forbidden.issue?.hint).toContain('ALLOWED_ORIGINS');
+
+    // Network/CORS TypeError maps cleanly to NETWORK_OR_CORS
+    const networkFetch: typeof fetch = async () => {
+      throw new TypeError('Failed to fetch');
+    };
+    const netFail = await loadQuotes(['META'], settings, networkFetch);
+    expect(netFail.issue?.code).toBe('NETWORK_OR_CORS');
+    expect(netFail.issue?.title).toContain('Could not reach Cloudflare Worker');
+
     const fallbackChart = await loadChart('META', '1D', settings, failingFetch);
-    expect(fallbackChart.warning).toContain('Worker chart unavailable');
+    expect(fallbackChart.issue?.severity).toBe('error');
     expect(fallbackChart.series.points.length).toBeGreaterThan(10);
   });
 

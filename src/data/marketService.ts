@@ -2,21 +2,57 @@ import { fallbackTradableInfo, normalizeSymbol, searchCatalog } from '@/domain/c
 import type { AppSettings, ChartRange, ChartSeries, Quote, TradableInfo } from '@/domain/types';
 import { getDemoChart, getDemoQuotes } from './providers/demo';
 import { fetchKrakenChart, fetchKrakenQuotes, isKrakenSupported } from './providers/kraken';
-import { fetchWorkerChart, fetchWorkerQuotes, searchWorkerTradables } from './providers/worker';
+import {
+  fetchWorkerChart,
+  fetchWorkerQuotes,
+  searchWorkerTradables,
+  WorkerRequestError,
+  type WorkerErrorCode,
+} from './providers/worker';
+
+export interface DataIssue {
+  severity: 'error' | 'warning';
+  source: 'worker' | 'kraken';
+  code?: WorkerErrorCode;
+  title: string;
+  message: string;
+  hint?: string;
+}
 
 export interface QuotesFetchResult {
   quotes: Record<string, Quote>;
-  warning?: string;
+  issue?: DataIssue;
 }
 
 export interface ChartFetchResult {
   series: ChartSeries;
-  warning?: string;
+  issue?: DataIssue;
+}
+
+function toWorkerIssue(err: unknown, context: 'quotes' | 'chart'): DataIssue {
+  if (err instanceof WorkerRequestError) {
+    return {
+      severity: 'error',
+      source: 'worker',
+      code: err.code,
+      title: err.title,
+      message: `${err.message} Showing offline sample fallback.`,
+      hint: err.hint,
+    };
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  return {
+    severity: 'error',
+    source: 'worker',
+    title: `Cloudflare Worker ${context} error`,
+    message: `${msg}. Showing offline sample fallback.`,
+    hint: 'Open Settings to test or update your Cloudflare Worker URL, or switch to Demo mode.',
+  };
 }
 
 /**
  * Fetch quotes according to the user's configured DataMode, falling back safely to deterministic
- * demo data with an explicit warning if a live upstream request fails.
+ * demo data with a structured visual `issue` if a live upstream request fails.
  */
 export async function loadQuotes(
   symbols: readonly string[],
@@ -29,20 +65,38 @@ export async function loadQuotes(
   if (settings.dataMode === 'worker' && settings.workerUrl) {
     try {
       const live = await fetchWorkerQuotes(settings.workerUrl, unique, fetchFn);
-      // Fill any unreturned symbol from demo so cards never crash
       const missing = unique.filter((s) => !(s in live));
+      if (missing.length === unique.length) {
+        return {
+          quotes: getDemoQuotes(unique),
+          issue: {
+            severity: 'error',
+            source: 'worker',
+            code: 'UPSTREAM_ERROR',
+            title: 'Cloudflare Worker returned no live quotes',
+            message:
+              'The Worker responded, but none of your symbols returned live data. Showing sample fallback.',
+            hint: 'Try again shortly or click Test in Settings to inspect the upstream Yahoo feed.',
+          },
+        };
+      }
       if (missing.length > 0) {
         return {
           quotes: { ...getDemoQuotes(missing), ...live },
-          warning: `Worker did not return quotes for ${missing.join(', ')}; showing sample fallback.`,
+          issue: {
+            severity: 'warning',
+            source: 'worker',
+            title: 'Partial live quotes from Cloudflare Worker',
+            message: `Missing live quotes for ${missing.join(', ')} (showing sample fallback for those symbols).`,
+            hint: 'Check that those ticker symbols match Yahoo Finance tickers (e.g., BRK-B, BTC-USD, GC=F).',
+          },
         };
       }
       return { quotes: live };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
       return {
         quotes: getDemoQuotes(unique),
-        warning: `Worker unreachable (${msg}). Showing offline sample data.`,
+        issue: toWorkerIssue(err, 'quotes'),
       };
     }
   }
@@ -51,7 +105,7 @@ export async function loadQuotes(
     const krakenSymbols = unique.filter(isKrakenSupported);
     const otherSymbols = unique.filter((s) => !isKrakenSupported(s));
     const quotes: Record<string, Quote> = getDemoQuotes(otherSymbols);
-    let warning: string | undefined;
+    let issue: DataIssue | undefined;
 
     if (krakenSymbols.length > 0) {
       try {
@@ -60,10 +114,16 @@ export async function loadQuotes(
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         Object.assign(quotes, getDemoQuotes(krakenSymbols));
-        warning = `Kraken live crypto unavailable (${msg}). Showing sample data.`;
+        issue = {
+          severity: 'error',
+          source: 'kraken',
+          title: 'Kraken live crypto feed unavailable',
+          message: `${msg}. Showing sample fallback.`,
+          hint: 'Check your network connection or try refreshing in a moment.',
+        };
       }
     }
-    return { quotes, warning };
+    return { quotes, issue };
   }
 
   return { quotes: getDemoQuotes(unique) };
@@ -82,10 +142,9 @@ export async function loadChart(
       const series = await fetchWorkerChart(settings.workerUrl, normalized, range, fetchFn);
       return { series };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
       return {
         series: getDemoChart(normalized, range),
-        warning: `Worker chart unavailable (${msg}). Showing sample series.`,
+        issue: toWorkerIssue(err, 'chart'),
       };
     }
   }
@@ -98,7 +157,12 @@ export async function loadChart(
       const msg = err instanceof Error ? err.message : String(err);
       return {
         series: getDemoChart(normalized, range),
-        warning: `Kraken chart unavailable (${msg}). Showing sample series.`,
+        issue: {
+          severity: 'error',
+          source: 'kraken',
+          title: `Kraken chart unavailable for ${normalized}`,
+          message: `${msg}. Showing sample chart.`,
+        },
       };
     }
   }
@@ -128,7 +192,7 @@ export async function searchAssets(
         }
       }
     } catch {
-      // Fall back quietly to local catalog results
+      // Fall back quietly to local catalog results during interactive typing
     }
   }
 

@@ -63,6 +63,27 @@ try {
   await dPage.getByRole('button', { name: 'Open settings' }).click();
   await dPage.waitForTimeout(250);
   await dPage.screenshot({ path: join(OUT, '05-desktop-settings.png') });
+
+  // Visual Worker error state (intercepted cleanly, no real network)
+  const fakeWorker = 'https://broken-proxy.example.workers.dev';
+  await dPage.route(`${fakeWorker}/**`, async (route) => {
+    await route.fulfill({
+      status: 502,
+      contentType: 'application/json',
+      headers: { 'Access-Control-Allow-Origin': '*' },
+      body: JSON.stringify({
+        error: 'Upstream Yahoo Finance quotes failed',
+        code: 'UPSTREAM_ERROR',
+        detail: 'Yahoo Finance returned HTTP 429',
+      }),
+    });
+  });
+  await dPage.getByLabel('Cloudflare Worker URL').fill(fakeWorker);
+  await dPage.getByRole('button', { name: 'Save', exact: true }).click();
+  await dPage.getByRole('button', { name: 'Close settings' }).click();
+  await dPage.getByTestId('data-issue-banner').waitFor();
+  await dPage.waitForTimeout(250);
+  await dPage.screenshot({ path: join(OUT, '08-desktop-worker-error.png') });
   await dCtx.close();
 
   // Mobile PWA captures (iPhone 13)

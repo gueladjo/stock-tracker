@@ -19,6 +19,10 @@ StockTracker 24h adapts the clean, high-contrast visual structure of Google Fina
 - Brand mark (`24h StockTracker`), live search combobox (`/` keyboard shortcut, `ArrowUp`/`ArrowDown`
   / `Enter` / `Escape`), data-source status pill, manual refresh button, Light/Dark toggle, and
   Settings trigger.
+- When a Cloudflare Worker or live crypto request fails, the status pill flips from green (`Live · Worker`)
+  to red (`Worker Error`) or amber (`Worker Degraded`), and a prominent `role="alert"` callout banner
+  below the top bar explains the failure, shows a concrete fix hint (such as the exact `ALLOWED_ORIGINS`
+  value for the current browser origin), and provides **Retry**, **Settings**, and **Use Demo** buttons.
 - Search merges built-in catalog ranking with Worker `/api/search` results (in `worker` mode) and
   always permits adding any syntactically valid custom ticker symbol.
 

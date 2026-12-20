@@ -57,64 +57,142 @@ export async function handleWorkerRequest(
   }
 
   if (request.method !== 'GET') {
-    return jsonResponse({ error: 'Method not allowed' }, 405, allowOrigin);
+    return jsonResponse({ error: 'Method not allowed', code: 'METHOD_NOT_ALLOWED' }, 405, allowOrigin);
   }
 
   if (!allowOrigin) {
-    return jsonResponse({ error: 'Origin not allowed' }, 403, null);
-  }
-
-  const url = new URL(request.url);
-  const path = url.pathname.replace(/\/+$/, '') || '/';
-
-  if (path === '/api/health' || path === '/') {
     return jsonResponse(
-      { ok: true, service: 'stock-tracker-24h-proxy', version: '1.0.0' },
-      200,
-      allowOrigin,
-      60,
+      {
+        error: 'Origin not allowed by ALLOWED_ORIGINS',
+        code: 'CORS_FORBIDDEN',
+      },
+      403,
+      null,
     );
   }
 
-  if (path === '/api/quotes') {
-    const raw = url.searchParams.get('symbols') ?? '';
-    const symbols = raw
-      .split(',')
-      .map((s) => s.trim().toUpperCase())
-      .filter(Boolean);
-    if (symbols.length === 0) {
-      return jsonResponse({ error: 'Missing required `symbols` query parameter' }, 400, allowOrigin);
-    }
-    const quotes = await fetchYahooQuotes(symbols, fetchFn);
-    return jsonResponse({ quotes }, 200, allowOrigin, 15);
-  }
+  try {
+    const url = new URL(request.url);
+    const path = url.pathname.replace(/\/+$/, '') || '/';
 
-  if (path === '/api/chart') {
-    const symbol = (url.searchParams.get('symbol') ?? '').trim().toUpperCase();
-    const rangeParam = (url.searchParams.get('range') ?? '1D').trim().toUpperCase() as WorkerChartRange;
-    if (!symbol) {
-      return jsonResponse({ error: 'Missing required `symbol` query parameter' }, 400, allowOrigin);
-    }
-    if (!VALID_RANGES.has(rangeParam)) {
-      return jsonResponse({ error: `Unsupported range: ${rangeParam}` }, 400, allowOrigin);
-    }
-    const chart = await fetchYahooChart(symbol, rangeParam, fetchFn);
-    if (!chart) {
-      return jsonResponse({ error: `No chart data available for ${symbol}` }, 404, allowOrigin);
-    }
-    return jsonResponse(chart, 200, allowOrigin, rangeParam === '1D' ? 20 : 120);
-  }
+    if (path === '/api/health' || path === '/') {
+      const probe = url.searchParams.get('probe') === '1';
+      if (!probe) {
+        return jsonResponse(
+          { ok: true, service: 'stock-tracker-24h-proxy', version: '1.0.0' },
+          200,
+          allowOrigin,
+          60,
+        );
+      }
 
-  if (path === '/api/search') {
-    const q = (url.searchParams.get('q') ?? '').trim();
-    if (!q) {
-      return jsonResponse({ results: [] }, 200, allowOrigin, 60);
+      const outcome = await fetchYahooQuotes(['AAPL'], fetchFn);
+      const sample = outcome.quotes[0];
+      return jsonResponse(
+        {
+          ok: true,
+          service: 'stock-tracker-24h-proxy',
+          version: '1.0.0',
+          upstreamOk: Boolean(sample),
+          upstreamSample: sample
+            ? {
+                symbol: sample.symbol,
+                regularPrice: sample.regularPrice,
+                overnightPrice: sample.overnightPrice,
+              }
+            : undefined,
+          upstreamDetail: sample ? undefined : (outcome.upstreamError ?? 'Yahoo Finance returned no data'),
+        },
+        200,
+        allowOrigin,
+        0,
+      );
     }
-    const results = await fetchYahooSearch(q, fetchFn);
-    return jsonResponse({ results }, 200, allowOrigin, 300);
-  }
 
-  return jsonResponse({ error: 'Not found' }, 404, allowOrigin);
+    if (path === '/api/quotes') {
+      const raw = url.searchParams.get('symbols') ?? '';
+      const symbols = raw
+        .split(',')
+        .map((s) => s.trim().toUpperCase())
+        .filter(Boolean);
+      if (symbols.length === 0) {
+        return jsonResponse(
+          { error: 'Missing required `symbols` query parameter', code: 'BAD_REQUEST' },
+          400,
+          allowOrigin,
+        );
+      }
+      const outcome = await fetchYahooQuotes(symbols, fetchFn);
+      if (outcome.quotes.length === 0 && outcome.upstreamError) {
+        return jsonResponse(
+          {
+            error: 'Upstream Yahoo Finance quotes failed',
+            code: 'UPSTREAM_ERROR',
+            detail: outcome.upstreamError,
+          },
+          502,
+          allowOrigin,
+        );
+      }
+      return jsonResponse({ quotes: outcome.quotes }, 200, allowOrigin, 15);
+    }
+
+    if (path === '/api/chart') {
+      const symbol = (url.searchParams.get('symbol') ?? '').trim().toUpperCase();
+      const rangeParam = (url.searchParams.get('range') ?? '1D').trim().toUpperCase() as WorkerChartRange;
+      if (!symbol) {
+        return jsonResponse(
+          { error: 'Missing required `symbol` query parameter', code: 'BAD_REQUEST' },
+          400,
+          allowOrigin,
+        );
+      }
+      if (!VALID_RANGES.has(rangeParam)) {
+        return jsonResponse(
+          { error: `Unsupported range: ${rangeParam}`, code: 'BAD_REQUEST' },
+          400,
+          allowOrigin,
+        );
+      }
+      const outcome = await fetchYahooChart(symbol, rangeParam, fetchFn);
+      if (!outcome.chart) {
+        const isUpstream = Boolean(outcome.upstreamError && outcome.upstreamError.includes('HTTP'));
+        return jsonResponse(
+          {
+            error: `Chart unavailable for ${symbol}`,
+            code: isUpstream ? 'UPSTREAM_ERROR' : 'NOT_FOUND',
+            detail: outcome.upstreamError,
+          },
+          isUpstream ? 502 : 404,
+          allowOrigin,
+        );
+      }
+      return jsonResponse(outcome.chart, 200, allowOrigin, rangeParam === '1D' ? 20 : 120);
+    }
+
+    if (path === '/api/search') {
+      const q = (url.searchParams.get('q') ?? '').trim();
+      if (!q) {
+        return jsonResponse({ results: [] }, 200, allowOrigin, 60);
+      }
+      const results = await fetchYahooSearch(q, fetchFn);
+      return jsonResponse({ results }, 200, allowOrigin, 300);
+    }
+
+    return jsonResponse({ error: 'Not found', code: 'NOT_FOUND' }, 404, allowOrigin);
+  } catch (err) {
+    // Always return JSON with CORS headers on unexpected runtime exceptions so the browser can
+    // show a clear diagnostic instead of an opaque CORS failure.
+    return jsonResponse(
+      {
+        error: 'Cloudflare Worker internal error',
+        code: 'INTERNAL_ERROR',
+        detail: err instanceof Error ? err.message : String(err),
+      },
+      500,
+      allowOrigin,
+    );
+  }
 }
 
 export default {

@@ -87,4 +87,58 @@ test.describe('StockTracker 24h production build', () => {
     expect(pageErrors).toEqual([]);
     expect(externalRequests).toEqual([]);
   });
+
+  test('displays clear visual error status, diagnostics, and recovery actions when Cloudflare Worker fails', async ({
+    page,
+  }) => {
+    const fakeWorker = 'https://broken-proxy.example.workers.dev';
+    await page.route(`${fakeWorker}/**`, async (route) => {
+      const url = route.request().url();
+      if (url.includes('/api/health')) {
+        await route.fulfill({
+          status: 403,
+          contentType: 'application/json',
+          headers: { 'Access-Control-Allow-Origin': '*' },
+          body: JSON.stringify({ error: 'Origin not allowed by ALLOWED_ORIGINS', code: 'CORS_FORBIDDEN' }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 502,
+        contentType: 'application/json',
+        headers: { 'Access-Control-Allow-Origin': '*' },
+        body: JSON.stringify({
+          error: 'Upstream Yahoo Finance quotes failed',
+          code: 'UPSTREAM_ERROR',
+          detail: 'Yahoo Finance returned HTTP 429',
+        }),
+      });
+    });
+
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Open settings' }).click();
+    await page.getByLabel('Cloudflare Worker URL').fill(fakeWorker);
+
+    // Test button surfaces clear 403 ALLOWED_ORIGINS diagnostic
+    await page.getByRole('button', { name: 'Test', exact: true }).click();
+    const diag = page.getByTestId('worker-test-status');
+    await expect(diag).toBeVisible();
+    await expect(diag).toContainText('HTTP 403');
+    await expect(diag).toContainText('ALLOWED_ORIGINS');
+
+    // Save activates Worker mode -> 502 upstream failure renders alert banner & red status chip
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await page.getByRole('button', { name: 'Close settings' }).click();
+
+    const banner = page.getByTestId('data-issue-banner');
+    await expect(banner).toBeVisible();
+    await expect(banner).toContainText('HTTP 502');
+    await expect(banner).toContainText('Yahoo Finance returned HTTP 429');
+    await expect(page.locator('.status-chip--error')).toBeVisible();
+
+    // Quick recovery button switches cleanly back to Demo mode and clears the alert
+    await banner.getByRole('button', { name: 'Use Demo' }).click();
+    await expect(banner).toBeHidden();
+    await expect(page.locator('.status-chip--demo')).toBeVisible();
+  });
 });

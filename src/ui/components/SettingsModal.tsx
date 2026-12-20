@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { checkWorkerHealth } from '@/data/providers/worker';
+import { checkWorkerHealth, WorkerRequestError } from '@/data/providers/worker';
 import type {
   AppSettings,
   BackupPayload,
@@ -34,10 +34,19 @@ export function SettingsModal({
 }: SettingsModalProps) {
   const { settings } = state;
   const [workerDraft, setWorkerDraft] = useState(settings.workerUrl);
-  const [healthStatus, setHealthStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [healthStatus, setHealthStatus] = useState<{
+    tone: 'ok' | 'warn' | 'err';
+    title: string;
+    detail?: string;
+    hint?: string;
+  } | null>(null);
   const [testing, setTesting] = useState(false);
   const [backupMessage, setBackupMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const currentOrigin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://<user>.github.io';
 
   if (!open) return null;
 
@@ -50,27 +59,65 @@ export function SettingsModal({
     });
     setHealthStatus(
       cleaned
-        ? { ok: true, text: 'Worker URL saved and activated.' }
-        : { ok: false, text: 'Worker URL cleared (enter https://... to enable).' },
+        ? {
+            tone: 'ok',
+            title: 'Worker URL saved and activated.',
+            detail: 'Click Test to confirm both your Worker deployment and live Yahoo Finance upstream.',
+          }
+        : {
+            tone: 'err',
+            title: 'Worker URL cleared.',
+            detail: 'Enter a valid https://...workers.dev URL to enable live 23/5 quotes.',
+          },
     );
   };
 
   const handleTestWorker = async () => {
     const cleaned = sanitizeWorkerUrl(workerDraft);
     if (!cleaned) {
-      setHealthStatus({ ok: false, text: 'Enter a valid http(s) Worker URL first.' });
+      setHealthStatus({
+        tone: 'err',
+        title: 'Invalid Worker URL',
+        detail: 'Enter a valid http(s) Cloudflare Worker URL before testing.',
+      });
       return;
     }
     setTesting(true);
     setHealthStatus(null);
     try {
       const info = await checkWorkerHealth(cleaned);
-      setHealthStatus({ ok: true, text: `Connected to ${info.service} v${info.version}.` });
+      if (info.upstreamOk === false) {
+        setHealthStatus({
+          tone: 'warn',
+          title: `Worker reachable (${info.service} v${info.version}), but upstream market feed failed`,
+          detail: info.upstreamDetail ?? 'Yahoo Finance returned no quote data.',
+          hint: 'Your Cloudflare Worker deployment is healthy, so this is a temporary Yahoo Finance issue or rate limit.',
+        });
+      } else {
+        const sampleText = info.upstreamSample
+          ? ` Live quote check OK (${info.upstreamSample.symbol}: ${info.upstreamSample.regularPrice.toFixed(2)}).`
+          : '';
+        setHealthStatus({
+          tone: 'ok',
+          title: `Connected to ${info.service} v${info.version}`,
+          detail: `Worker and live Yahoo Finance feed are working.${sampleText}`,
+        });
+      }
     } catch (err) {
-      setHealthStatus({
-        ok: false,
-        text: err instanceof Error ? err.message : 'Unable to reach worker.',
-      });
+      if (err instanceof WorkerRequestError) {
+        setHealthStatus({
+          tone: 'err',
+          title: err.title,
+          detail: err.message,
+          hint: err.hint,
+        });
+      } else {
+        setHealthStatus({
+          tone: 'err',
+          title: 'Unable to reach Cloudflare Worker',
+          detail: err instanceof Error ? err.message : String(err),
+        });
+      }
     } finally {
       setTesting(false);
     }
@@ -101,7 +148,11 @@ export function SettingsModal({
 
   const handleModeChange = (mode: DataMode) => {
     if (mode === 'worker' && !sanitizeWorkerUrl(workerDraft || settings.workerUrl)) {
-      setHealthStatus({ ok: false, text: 'Enter and save your Cloudflare Worker URL below first.' });
+      setHealthStatus({
+        tone: 'err',
+        title: 'Worker URL required',
+        detail: 'Enter and save your Cloudflare Worker URL below first.',
+      });
       return;
     }
     onUpdateSettings({
@@ -197,13 +248,19 @@ export function SettingsModal({
                 </button>
               </div>
               <p className="field-hint">
-                Deploy the included free proxy in one step:{' '}
-                <code>cd worker &amp;&amp; npx wrangler deploy</code>
+                Deploy the included free proxy: <code>cd worker &amp;&amp; npx wrangler deploy</code>. If you
+                restrict <code>ALLOWED_ORIGINS</code>, include <code>{currentOrigin}</code>.
               </p>
               {healthStatus && (
-                <p className={`status-note ${healthStatus.ok ? 'status-note--ok' : 'status-note--err'}`}>
-                  {healthStatus.text}
-                </p>
+                <div
+                  className={`diagnostic-box diagnostic-box--${healthStatus.tone}`}
+                  role={healthStatus.tone === 'err' ? 'alert' : 'status'}
+                  data-testid="worker-test-status"
+                >
+                  <strong>{healthStatus.title}</strong>
+                  {healthStatus.detail && <p>{healthStatus.detail}</p>}
+                  {healthStatus.hint && <p className="diagnostic-box__hint">{healthStatus.hint}</p>}
+                </div>
               )}
             </div>
           </section>

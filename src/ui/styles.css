@@ -26,6 +26,8 @@
   --color-up-bg: #e6f4ea;
   --color-down: #c5221f;
   --color-down-bg: #fce8e6;
+  --color-warn: #b06000;
+  --color-warn-bg: #fef7e0;
 
   /* 24h / Extended session colors */
   --color-overnight: #6d28d9;
@@ -60,6 +62,8 @@
   --color-up-bg: rgba(129, 201, 149, 0.16);
   --color-down: #f28b82;
   --color-down-bg: rgba(242, 139, 130, 0.16);
+  --color-warn: #fdd663;
+  --color-warn-bg: rgba(253, 214, 99, 0.14);
 
   --color-overnight: #a78bfa;
   --color-overnight-bg: rgba(167, 139, 250, 0.16);
@@ -218,6 +222,26 @@ button {
 
 .status-chip--hybrid .status-chip__dot {
   background: var(--color-overnight);
+}
+
+.status-chip--error {
+  border-color: color-mix(in srgb, var(--color-down) 45%, var(--border-strong));
+  background: var(--color-down-bg);
+  color: var(--color-down);
+}
+
+.status-chip--error .status-chip__dot {
+  background: var(--color-down);
+}
+
+.status-chip--warn {
+  border-color: color-mix(in srgb, var(--color-warn) 45%, var(--border-strong));
+  background: var(--color-warn-bg);
+  color: var(--color-warn);
+}
+
+.status-chip--warn .status-chip__dot {
+  background: var(--color-warn);
 }
 
 .icon-btn {
@@ -381,21 +405,163 @@ button {
   flex-shrink: 0;
 }
 
-/* ---------- Warning Banner ---------- */
-.warning-banner {
+/* ---------- Alert / Data Error Banner ---------- */
+.alert-banner {
   max-width: 1180px;
   width: calc(100% - 40px);
-  margin: 12px auto 0;
-  padding: 8px 14px;
-  border-radius: 10px;
-  background: var(--bg-surface);
+  margin: 14px auto 0;
+  padding: 12px 16px;
+  border-radius: 12px;
   border: 1px solid var(--border-strong);
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
   font-size: 13px;
+}
+
+.alert-banner--error {
+  background: var(--color-down-bg);
+  border-color: color-mix(in srgb, var(--color-down) 40%, transparent);
+  color: var(--text-primary);
+}
+
+.alert-banner--warning {
+  background: var(--color-warn-bg);
+  border-color: color-mix(in srgb, var(--color-warn) 40%, transparent);
+  color: var(--text-primary);
+}
+
+.alert-banner__icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 800;
+  font-size: 13px;
+  margin-top: 1px;
+}
+
+.alert-banner--error .alert-banner__icon {
+  background: var(--color-down);
+  color: #ffffff;
+}
+
+.alert-banner--warning .alert-banner__icon {
+  background: var(--color-warn);
+  color: #ffffff;
+}
+
+.alert-banner__content {
+  flex: 1;
+  min-width: 0;
+}
+
+.alert-banner__title {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 700;
+  margin-bottom: 2px;
+}
+
+.alert-banner--error .alert-banner__title {
+  color: var(--color-down);
+}
+
+.alert-banner--warning .alert-banner__title {
+  color: var(--color-warn);
+}
+
+.alert-banner__message {
+  margin: 0;
+  line-height: 1.4;
+  color: var(--text-primary);
+}
+
+.alert-banner__hint {
+  margin: 4px 0 0;
+  font-size: 12px;
   color: var(--text-secondary);
+}
+
+.alert-banner__actions {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.alert-btn {
+  padding: 6px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.alert-btn:hover {
+  background: var(--bg-surface-hover);
+}
+
+.alert-btn--primary {
+  border-color: transparent;
+  background: var(--text-primary);
+  color: var(--bg-page);
+}
+
+.diagnostic-box {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.diagnostic-box strong {
+  display: block;
+  margin-bottom: 2px;
+}
+
+.diagnostic-box p {
+  margin: 0;
+}
+
+.diagnostic-box__hint {
+  margin-top: 4px !important;
+  color: var(--text-secondary);
+}
+
+.diagnostic-box--ok {
+  background: var(--color-up-bg);
+  border-color: color-mix(in srgb, var(--color-up) 35%, transparent);
+}
+
+.diagnostic-box--ok strong {
+  color: var(--color-up);
+}
+
+.diagnostic-box--warn {
+  background: var(--color-warn-bg);
+  border-color: color-mix(in srgb, var(--color-warn) 35%, transparent);
+}
+
+.diagnostic-box--warn strong {
+  color: var(--color-warn);
+}
+
+.diagnostic-box--err {
+  background: var(--color-down-bg);
+  border-color: color-mix(in srgb, var(--color-down) 35%, transparent);
+}
+
+.diagnostic-box--err strong {
+  color: var(--color-down);
 }
 
 /* ---------- Main 2-Column Workspace ---------- */
@@ -1424,6 +1590,12 @@ button {
     grid-template-columns: 1fr;
     padding: 14px 14px calc(76px + var(--safe-bottom));
     gap: 18px;
+  }
+
+  .alert-banner {
+    width: calc(100% - 28px);
+    flex-direction: column;
+    gap: 8px;
   }
 
   .workspace--mobile-market .workspace__side {

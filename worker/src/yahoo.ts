@@ -231,16 +231,34 @@ async function getYahooAuth(
   }
 }
 
+export interface YahooQuotesOutcome {
+  quotes: NormalizedWorkerQuote[];
+  upstreamError?: string;
+}
+
+export interface YahooChartOutcome {
+  chart: NormalizedWorkerChart | null;
+  upstreamError?: string;
+}
+
 async function fetchQuoteFromChartFallback(
   symbol: string,
   fetchFn: typeof fetch,
   nowMs: number,
-): Promise<NormalizedWorkerQuote | null> {
+): Promise<{ quote: NormalizedWorkerQuote | null; error?: string }> {
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=1d&interval=5m&includePrePost=true`;
-  const res = await fetchFn(url, { headers: { 'User-Agent': YAHOO_UA } });
-  if (!res.ok) return null;
+  let res: Response;
+  try {
+    res = await fetchFn(url, { headers: { 'User-Agent': YAHOO_UA } });
+  } catch (err) {
+    return { quote: null, error: err instanceof Error ? err.message : 'Upstream network error' };
+  }
+  if (!res.ok) {
+    return { quote: null, error: `Yahoo Finance returned HTTP ${res.status}` };
+  }
   const body = (await res.json()) as {
     chart?: {
+      error?: { description?: string; code?: string };
       result?: Array<{
         meta?: Record<string, unknown>;
         timestamp?: number[];
@@ -248,12 +266,20 @@ async function fetchQuoteFromChartFallback(
       }>;
     };
   };
+  if (body.chart?.error) {
+    return {
+      quote: null,
+      error: body.chart.error.description ?? body.chart.error.code ?? 'Yahoo chart error',
+    };
+  }
   const first = body.chart?.result?.[0];
   const meta = first?.meta;
-  if (!meta) return null;
+  if (!meta) return { quote: null, error: `No Yahoo quote data returned for ${symbol}` };
 
   const regularPrice = num(meta.regularMarketPrice);
-  if (regularPrice === undefined || regularPrice <= 0) return null;
+  if (regularPrice === undefined || regularPrice <= 0) {
+    return { quote: null, error: `Invalid regular price for ${symbol}` };
+  }
 
   const assetClass = mapYahooAssetClass(
     typeof meta.instrumentType === 'string' ? meta.instrumentType : undefined,
@@ -284,26 +310,28 @@ async function fetchQuoteFromChartFallback(
     (assetClass === 'equity' || assetClass === 'etf');
 
   return {
-    symbol: symbol.toUpperCase(),
-    name:
-      (typeof meta.longName === 'string' && meta.longName) ||
-      (typeof meta.shortName === 'string' && meta.shortName) ||
-      symbol.toUpperCase(),
-    exchange: (typeof meta.exchangeName === 'string' && meta.exchangeName.toUpperCase()) || 'US',
-    currency: typeof meta.currency === 'string' ? meta.currency.toUpperCase() : 'USD',
-    assetClass,
-    supports24h: assetClass !== 'index',
-    regularPrice,
-    regularTime: regTime,
-    previousClose,
-    postMarketPrice: hasNewerExtended ? latestPrice : undefined,
-    postMarketTime: hasNewerExtended ? latestTime : undefined,
-    open: num(meta.regularMarketOpen),
-    dayHigh: num(meta.regularMarketDayHigh),
-    dayLow: num(meta.regularMarketDayLow),
-    volume: num(meta.regularMarketVolume),
-    fiftyTwoWeekHigh: num(meta.fiftyTwoWeekHigh),
-    fiftyTwoWeekLow: num(meta.fiftyTwoWeekLow),
+    quote: {
+      symbol: symbol.toUpperCase(),
+      name:
+        (typeof meta.longName === 'string' && meta.longName) ||
+        (typeof meta.shortName === 'string' && meta.shortName) ||
+        symbol.toUpperCase(),
+      exchange: (typeof meta.exchangeName === 'string' && meta.exchangeName.toUpperCase()) || 'US',
+      currency: typeof meta.currency === 'string' ? meta.currency.toUpperCase() : 'USD',
+      assetClass,
+      supports24h: assetClass !== 'index',
+      regularPrice,
+      regularTime: regTime,
+      previousClose,
+      postMarketPrice: hasNewerExtended ? latestPrice : undefined,
+      postMarketTime: hasNewerExtended ? latestTime : undefined,
+      open: num(meta.regularMarketOpen),
+      dayHigh: num(meta.regularMarketDayHigh),
+      dayLow: num(meta.regularMarketDayLow),
+      volume: num(meta.regularMarketVolume),
+      fiftyTwoWeekHigh: num(meta.fiftyTwoWeekHigh),
+      fiftyTwoWeekLow: num(meta.fiftyTwoWeekLow),
+    },
   };
 }
 
@@ -311,10 +339,11 @@ export async function fetchYahooQuotes(
   symbols: readonly string[],
   fetchFn: typeof fetch = fetch,
   nowMs = Date.now(),
-): Promise<NormalizedWorkerQuote[]> {
+): Promise<YahooQuotesOutcome> {
   const unique = [...new Set(symbols.map((s) => s.trim().toUpperCase()).filter(Boolean))].slice(0, 40);
-  if (unique.length === 0) return [];
+  if (unique.length === 0) return { quotes: [] };
 
+  let lastError: string | undefined;
   const auth = await getYahooAuth(fetchFn, nowMs);
   if (auth) {
     const url = `https://query2.finance.yahoo.com/v7/finance/quote?symbols=${encodeURIComponent(unique.join(','))}&fields=${encodeURIComponent(QUOTE_FIELDS)}&crumb=${encodeURIComponent(auth.crumb)}`;
@@ -333,17 +362,30 @@ export async function fetchYahooQuotes(
         const normalized = results
           .map((item) => normalizeYahooQuoteRecord(item, nowMs))
           .filter((item): item is NormalizedWorkerQuote => item !== null);
-        if (normalized.length > 0) return normalized;
-      } else if (res.status === 401 || res.status === 403) {
-        resetCrumbCache();
+        if (normalized.length > 0) return { quotes: normalized };
+        lastError = 'Yahoo v7 quote endpoint returned no results';
+      } else {
+        lastError = `Yahoo v7 quote endpoint returned HTTP ${res.status}`;
+        if (res.status === 401 || res.status === 403) {
+          resetCrumbCache();
+        }
       }
-    } catch {
-      // Fall through to v8 chart fallback
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : 'Yahoo v7 request failed';
     }
   }
 
   const settled = await Promise.all(unique.map((sym) => fetchQuoteFromChartFallback(sym, fetchFn, nowMs)));
-  return settled.filter((item): item is NormalizedWorkerQuote => item !== null);
+  const quotes = settled.map((r) => r.quote).filter((item): item is NormalizedWorkerQuote => item !== null);
+  const firstFallbackError = settled.find((r) => r.error)?.error;
+
+  if (quotes.length === 0) {
+    return {
+      quotes: [],
+      upstreamError: firstFallbackError ?? lastError ?? 'Yahoo Finance returned no quote data',
+    };
+  }
+  return { quotes };
 }
 
 const YAHOO_RANGE_PARAMS: Record<WorkerChartRange, { range: string; interval: string; prePost: boolean }> = {
@@ -362,16 +404,24 @@ export async function fetchYahooChart(
   range: WorkerChartRange,
   fetchFn: typeof fetch = fetch,
   nowMs = Date.now(),
-): Promise<NormalizedWorkerChart | null> {
+): Promise<YahooChartOutcome> {
   const sym = symbol.trim().toUpperCase();
   const cfg = YAHOO_RANGE_PARAMS[range] ?? YAHOO_RANGE_PARAMS['1D'];
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=${cfg.range}&interval=${cfg.interval}&includePrePost=${cfg.prePost}`;
 
-  const res = await fetchFn(url, { headers: { 'User-Agent': YAHOO_UA } });
-  if (!res.ok) return null;
+  let res: Response;
+  try {
+    res = await fetchFn(url, { headers: { 'User-Agent': YAHOO_UA } });
+  } catch (err) {
+    return { chart: null, upstreamError: err instanceof Error ? err.message : 'Upstream network error' };
+  }
+  if (!res.ok) {
+    return { chart: null, upstreamError: `Yahoo Finance chart returned HTTP ${res.status}` };
+  }
 
   const body = (await res.json()) as {
     chart?: {
+      error?: { description?: string; code?: string };
       result?: Array<{
         meta?: Record<string, unknown>;
         timestamp?: number[];
@@ -379,8 +429,14 @@ export async function fetchYahooChart(
       }>;
     };
   };
+  if (body.chart?.error) {
+    return {
+      chart: null,
+      upstreamError: body.chart.error.description ?? body.chart.error.code ?? 'Yahoo chart error',
+    };
+  }
   const first = body.chart?.result?.[0];
-  if (!first) return null;
+  if (!first) return { chart: null, upstreamError: `No chart data returned for ${sym}` };
 
   const meta = first.meta ?? {};
   const assetClass = mapYahooAssetClass(
@@ -407,7 +463,8 @@ export async function fetchYahooChart(
   // On 1D equity/ETF charts, stitch the latest Blue Ocean overnight quote if it is newer than the last bar.
   if (range === '1D' && (assetClass === 'equity' || assetClass === 'etf')) {
     try {
-      const [quote] = await fetchYahooQuotes([sym], fetchFn, nowMs);
+      const outcome = await fetchYahooQuotes([sym], fetchFn, nowMs);
+      const quote = outcome.quotes[0];
       const lastTs = points[points.length - 1]?.timestamp ?? 0;
       if (quote?.overnightPrice && quote.overnightTime && quote.overnightTime > lastTs) {
         points.push({ timestamp: quote.overnightTime, price: quote.overnightPrice });
@@ -417,15 +474,17 @@ export async function fetchYahooChart(
     }
   }
 
-  if (points.length === 0) return null;
+  if (points.length === 0) return { chart: null, upstreamError: `No price points returned for ${sym}` };
 
   return {
-    symbol: sym,
-    range,
-    currency: typeof meta.currency === 'string' ? meta.currency.toUpperCase() : 'USD',
-    previousClose: num(meta.chartPreviousClose) ?? num(meta.previousClose) ?? points[0]!.price,
-    assetClass,
-    points,
+    chart: {
+      symbol: sym,
+      range,
+      currency: typeof meta.currency === 'string' ? meta.currency.toUpperCase() : 'USD',
+      previousClose: num(meta.chartPreviousClose) ?? num(meta.previousClose) ?? points[0]!.price,
+      assetClass,
+      points,
+    },
   };
 }
 
