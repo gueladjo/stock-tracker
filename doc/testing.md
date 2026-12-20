@@ -1,0 +1,67 @@
+# Testing & Verification
+
+All automated suites run locally without live credentials, external API keys, or wall-clock
+flakiness.
+
+## Validation commands
+
+| Command                | Scope                                                                                         | Speed   |
+| ---------------------- | --------------------------------------------------------------------------------------------- | ------- |
+| `npm run check`        | `tsc --noEmit` + `eslint .` + `vitest run` (all unit & worker tests)                          | ~1–2s   |
+| `npm run format:check` | Prettier formatting check across all tracked files                                            | ~1s     |
+| `npm run build`        | Vite production bundle + Workbox PWA precache manifest                                        | ~1s     |
+| `npm run test:e2e`     | Playwright Chromium on Desktop (`1280×860`) & Mobile (`Pixel 7`) against the production build | ~15–25s |
+| `npm run screenshots`  | Captures 7 desktop & mobile PNGs into `./screenshots/` (git-ignored)                          | ~10–15s |
+
+## Unit test suites (`tests/unit/`)
+
+Vitest runs in Node (`environment: 'node'`). Every suite injects timestamps and mocked `fetch`
+functions so results are deterministic across timezones and offline environments:
+
+- `tests/unit/sessions.test.ts` — US 23/5 EST/EDT session transitions, weekend closure (Fri 20:00 ET
+  → Sun 20:00 ET), crypto 24/7, FX/commodities 24/5, indices, and `computeSessionBands()`.
+- `tests/unit/pricing.test.ts` — `resolveQuote()` prioritization of overnight vs after-hours vs
+  pre-market vs regular quotes and preservation of regular close metrics.
+- `tests/unit/format-catalog.test.ts` — adaptive decimal formatting, compact numbers, search ranking,
+  related peer lookups, and custom ticker fallback.
+- `tests/unit/storage.test.ts` — `localStorage` persistence, corrupted JSON recovery, Worker URL
+  sanitization, watchlist add/dedupe/reorder/remove, JSON backup round-trip, and rollback snapshots.
+- `tests/unit/providers.test.ts` — deterministic Demo provider (`DEMO_NOW_MS`), Kraken Ticker/OHLC
+  parsing, Worker client parsing, and `marketService` fallback warnings on upstream errors.
+- `tests/unit/worker.test.ts` — Cloudflare Worker `handleWorkerRequest()` covering `/api/health`,
+  CORS origin allowlists, Yahoo `v7` crumb/quote parsing with `overnightMarketPrice`, automatic `v8`
+  chart fallback on crumb failure, and parameter validation (`400`/`403`/`405`).
+
+## End-to-end tests (`tests/e2e/tracker.spec.ts`)
+
+Playwright builds and serves `dist/` via `vite preview` (`playwright.config.ts`) so the built bundle,
+service worker, and CSP header are tested as deployed on GitHub Pages.
+
+On both `desktop-chromium` and `mobile-chromium`, the suite verifies:
+
+- Default load renders `Meta Platforms Inc` with headline 24h overnight price (`718.40`),
+  `Overnight · 23/5` badge, `Regular close` (`712.46 USD`), and `1D` chart session bands.
+- Pointer movement over the SVG chart opens the interactive crosshair tooltip, and switching chart
+  ranges (`1D` → `1M` → `1D`) updates the active tab.
+- Searching and following an unfollowed ticker (`TSLA`), navigating to `#/asset/TSLA`, and reloading
+  persists both route and watchlist in `localStorage`.
+- Switching to a 24/7 crypto asset (`BTC-USD`), toggling Dark mode, and opening Settings succeed.
+- **Zero console errors, zero page errors, zero CSP violations, and zero external network requests**
+  occur in default Demo mode.
+
+Playwright browser setup is handled automatically by `scripts/run-e2e.mjs` /
+`scripts/ensure-playwright.mjs` (including rootless Debian 12 library unpacking into git-ignored
+`work/` if needed).
+
+## Visual verification (`npm run screenshots`)
+
+`scripts/screenshots.ts` builds into a scratch directory under `node_modules/.cache` and serves on
+port `4174` (non-conflicting with `test:e2e` on `4173`), producing:
+
+- `01-desktop-meta-24h-light.png` — default Google Finance-style light view with 24h overnight META.
+- `02-desktop-meta-crosshair.png` — chart crosshair hover tooltip over the Overnight band.
+- `03-desktop-meta-dark-related.png` — dark theme with `Related` peers tab active.
+- `04-desktop-btc-dark.png` — 24/7 crypto view (`BTC-USD`).
+- `05-desktop-settings.png` — Settings, Data Source, and JSON Backup dialog.
+- `06-mobile-meta-24h.png` — iPhone 13 PWA asset view with bottom navigation bar.
+- `07-mobile-watchlist.png` — iPhone 13 PWA Following watchlist view.

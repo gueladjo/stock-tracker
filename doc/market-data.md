@@ -1,0 +1,97 @@
+# Market Data & 24h Pricing Contract
+
+This document defines how StockTracker 24h classifies 23/5 and 24/7 market sessions, selects the
+headline 24-hour price, and fetches quotes and charts across its three data modes.
+
+## Trading session model
+
+All session classification lives in `src/domain/sessions.ts` and evaluates timestamps in US Eastern
+Time (`America/New_York`) via `Intl.DateTimeFormat`, handling EST (UTC-5) and EDT (UTC-4) transitions
+automatically.
+
+| Asset class               | Schedule (US Eastern Time)                                                                                                                                             | Sessions emitted                                |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| `equity`, `etf` (US 23/5) | Sun 20:00 → Fri 04:00 (20:00–04:00 nightly): Overnight; Mon–Fri 04:00–09:30: Pre-market; 09:30–16:00: Regular; 16:00–20:00: After-hours; Fri 20:00 → Sun 20:00: Closed | `overnight`, `pre`, `regular`, `post`, `closed` |
+| `crypto`                  | 24/7                                                                                                                                                                   | `continuous`                                    |
+| `fx`, `commodity`         | Sun 18:00 → Fri 17:00 continuous; Fri 17:00 → Sun 18:00 closed                                                                                                         | `continuous`, `closed`                          |
+| `index`                   | Mon–Fri 09:30–16:00                                                                                                                                                    | `regular`, `closed`                             |
+
+`computeSessionBands(points)` merges contiguous `1D` chart points sharing the same session into
+`SessionBand[]` for chart background shading.
+
+## Headline price resolution
+
+`resolveQuote()` (`src/domain/pricing.ts`) normalizes raw provider fields into a canonical `Quote`:
+
+1. **Crypto (`assetClass === 'crypto'`)**: `livePrice = regularPrice`, `activeSession = 'continuous'`,
+   and `liveChange` reflects 24h change against `previousClose` (24h open).
+2. **US Equities & ETFs**: evaluates all positive finite prices among `regularPrice`, `preMarketPrice`,
+   `postMarketPrice`, and `overnightPrice` with their timestamps. The candidate with the **newest
+   timestamp** wins `livePrice` and `activeSession` (tie-break priority: `overnight > post > pre >
+regular`).
+3. **24h change baseline**: `liveChange` and `liveChangePercent` are measured relative to
+   `previousClose` so the headline percentage is always consistent with the chart's dotted previous
+   close reference line.
+4. **Preserved regular close**: `regularPrice`, `regularChange`, and `regularChangePercent` are
+   always preserved so the UI displays both the live 24h price and the classic regular close.
+
+## Data modes and providers
+
+`src/data/marketService.ts` routes quote, chart, and search requests based on `settings.dataMode`:
+
+### 1. `demo` (Default offline mode)
+
+Implemented in `src/data/providers/demo.ts`.
+
+- Fixed reference clock `DEMO_NOW_MS = 2026-12-18T04:20:00Z` (Thursday Dec 17, 2026, 11:20 PM EST —
+  inside the live US 23/5 Overnight Blue Ocean session).
+- Provides curated realistic data for 34 catalog tradables (including `META`, `NVDA`, `AAPL`, `MSFT`,
+  `AMZN`, `SPY`, `BTC-USD`, `GC=F`, `EURUSD=X`, `^GSPC`) and deterministic FNV-1a / xorshift synthesis
+  for any arbitrary custom ticker.
+- Makes **zero network requests**.
+
+### 2. `browser-direct` (Live 24/7 Crypto + Demo Fallback)
+
+Implemented in `src/data/providers/kraken.ts`.
+
+- Calls Kraken's public REST API (`https://api.kraken.com/0/public/Ticker` and `/OHLC`), which sends
+  `Access-Control-Allow-Origin: *` and requires no API key.
+- Supported pairs (`KRAKEN_PAIR_MAP`): `BTC-USD`, `ETH-USD`, `SOL-USD`, `XRP-USD`, `DOGE-USD`,
+  `ADA-USD`, `AVAX-USD`, `LINK-USD`.
+- Non-Kraken symbols (US equities, ETFs, indices, FX, commodities) fall back to the Demo provider
+  with `source: 'demo'` clearly badged on each quote.
+
+### 3. `worker` (Cloudflare Worker Proxy — Live 23/5 All Assets)
+
+Client in `src/data/providers/worker.ts`; proxy implementation in `worker/src/index.ts` and
+`worker/src/yahoo.ts`.
+
+If a worker call fails or times out, `marketService.ts` returns deterministic fallback data alongside
+an explicit user-visible `warning` banner rather than crashing or clearing the screen.
+
+## Cloudflare Worker proxy
+
+Why a proxy is needed: GitHub Pages serves static files only, and Yahoo Finance (as well as Alpaca,
+Massive/Polygon, and Twelve Data REST endpoints) blocks direct browser requests via CORS.
+
+### Worker endpoints
+
+| Route             | Query params                                         | Response                              | Cache             |
+| ----------------- | ---------------------------------------------------- | ------------------------------------- | ----------------- |
+| `GET /api/health` | —                                                    | `{ ok: true, service, version }`      | 60s               |
+| `GET /api/quotes` | `symbols=META,NVDA,BTC-USD` (max 40)                 | `{ quotes: NormalizedWorkerQuote[] }` | 15s               |
+| `GET /api/chart`  | `symbol=META&range=1D\|5D\|1M\|6M\|YTD\|1Y\|5Y\|MAX` | `NormalizedWorkerChart`               | 20s (`1D`) / 120s |
+| `GET /api/search` | `q=meta`                                             | `{ results: NormalizedSearchItem[] }` | 300s              |
+
+### Upstream Yahoo Finance handling (`worker/src/yahoo.ts`)
+
+1. **Quotes**: Acquires a Yahoo cookie + crumb (cached in worker isolate memory for 30 minutes) and
+   queries `query2.finance.yahoo.com/v7/finance/quote` requesting `overnightMarketPrice`,
+   `overnightMarketChange`, `overnightMarketChangePercent`, `overnightMarketTime`, `preMarket*`,
+   `postMarket*`, `regularMarket*`, and key quote stats. If `v7` auth fails or is throttled, it falls
+   back automatically to `query1.finance.yahoo.com/v8/finance/chart/{symbol}?range=1d&interval=5m&includePrePost=true`.
+2. **Charts**: Queries `v8/finance/chart/{symbol}` with `includePrePost=true` on `1D`/`5D`. On `1D`
+   equity/ETF charts, if the quote endpoint reports a newer `overnightPrice` timestamp than the last
+   chart bar, that overnight tick is appended to the series so the 24h chart plots overnight action.
+3. **CORS allowlist**: Controlled by `ALLOWED_ORIGINS` in `worker/wrangler.toml` (comma-separated
+   origins or `*`). Disallowed origins receive HTTP `403`.

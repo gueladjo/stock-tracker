@@ -1,0 +1,72 @@
+# UI Design & Layout Specification
+
+StockTracker 24h adapts the clean, high-contrast visual structure of Google Finance while elevating
+24-hour / 23-5 overnight pricing to first-class prominence.
+
+## Responsive layout
+
+- **Desktop (`>= 960px`)**: Centered two-column workspace (`max-width: 1180px`):
+  - **Left column (`minmax(0, 1fr)`)**: `HeroQuote`, `PriceChart`, and `StatsGrid`.
+  - **Right column (`340px`)**: `WatchlistPanel` card (`Following` and `Related` tabs).
+- **Mobile PWA (`< 960px`)**: Single-column layout with a fixed bottom navigation bar (`Market`,
+  `Following`, `Related`, `Settings`) respecting `env(safe-area-inset-top)` and
+  `env(safe-area-inset-bottom)`.
+
+## Component contracts
+
+### Top bar & search (`App.tsx`, `SearchBar.tsx`)
+
+- Brand mark (`24h StockTracker`), live search combobox (`/` keyboard shortcut, `ArrowUp`/`ArrowDown`
+  / `Enter` / `Escape`), data-source status pill, manual refresh button, Light/Dark toggle, and
+  Settings trigger.
+- Search merges built-in catalog ranking with Worker `/api/search` results (in `worker` mode) and
+  always permits adding any syntactically valid custom ticker symbol.
+
+### Hero 24h quote (`HeroQuote.tsx`)
+
+- Asset monogram badge, full name, `EXCHANGE: SYMBOL`, asset-class tag (`US Equity · 23/5`,
+  `Crypto · 24/7`, etc.), and `✓ Following` / `+ Follow` pill button.
+- **Headline row**: Large tabular `livePrice` + currency + green/red percentage pill + signed 24h
+  delta.
+- **Session status line**: Colored session badge (`Overnight · 23/5`, `Pre-market`, `Regular hours`,
+  `After-hours`, `24/7 Live`, or `Market closed`), venue label, formatted timestamp (ET or Local), and
+  source badge (`Sample data`, `Kraken Live`, `Live Feed`, or `Cached`).
+- **Session breakdown strip**: Compact chips shown whenever extended/overnight data exists,
+  displaying `Regular close` alongside `Pre-market`, `After-hours`, and `Overnight 23/5`.
+
+### Interactive 24h chart (`PriceChart.tsx`)
+
+- Range tabs: `1D`, `5D`, `1M`, `6M`, `YTD`, `1Y`, `5Y`, `MAX` with blue active indicator underline.
+- On `1D` for US equities & ETFs:
+  - Toggle button (`24h Sessions: On` / `Regular Only`) persists to `settings.showExtendedBands`.
+  - Contiguous background bands tint `PRE`, `AFTER`, and `OVERNIGHT 23/5`.
+  - Regular session traces in green/red with vertical gradient fill; Pre/After trace in muted slate;
+    Overnight traces in electric indigo (`--color-overnight`) with subtle gradient fill and a live
+    endpoint dot.
+- Horizontal dotted `Prev close` reference line on `1D`.
+- Pointer hover and touch scrub snap to the nearest data point, showing a vertical crosshair and
+  clamped floating tooltip (`price · delta · time · session`).
+
+### Watchlist & Related card (`WatchlistPanel.tsx`)
+
+- **`Following` tab**: Displays every followed symbol with live 24h price, compact session badge
+  (`OVN`, `PRE`, `AH`, `24/7`), and percentage pill. `Edit` mode exposes move-up (`↑`), move-down
+  (`↓`), and remove (`×`) controls.
+- **`Related` tab**: Lists curated peer symbols for the active asset (e.g., `META` → `AMZN`, `MSFT`,
+  `NVDA`, `AAPL`, `GOOGL`, `TSLA`) plus category filter chips (`Related`, `US 23/5`, `ETFs`, `Crypto`,
+  `Commodities`, `FX`, `Indices`) and one-click `+` / `✓` follow buttons.
+
+## Theming & typography
+
+All CSS lives in `src/ui/styles.css` using CSS custom properties switched by `<html data-theme="light|dark">`.
+`ThemeSync` in `src/app/App.tsx` keeps `<meta name="theme-color">` aligned (`#ffffff` in light mode,
+`#121316` in dark mode). All price, delta, percentage, and stat numerals enforce
+`font-variant-numeric: tabular-nums`.
+
+## Not implemented in v1
+
+Intentionally excluded from v1 scope:
+
+- Quarterly Financials & Earnings beat summary cards.
+- Portfolio holdings, share count, and cost-basis P&L tracking.
+- Browser/push target price alerts.
