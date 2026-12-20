@@ -49,9 +49,10 @@ or at `https://<user>.github.io/<repo>/` with zero server-side rewrite rules.
 `vite-plugin-pwa` generates `dist/manifest.webmanifest` and a Workbox service worker (`dist/sw.js`)
 that precaches the entire app shell (`js`, `css`, `html`, `svg`, `png`, `ico`, `woff2`).
 
-`src/app/update.ts` registers the worker with `registerType: 'autoUpdate'` and defers applying a
-pending reload until `document.visibilityState === 'hidden'`. Background updates never interrupt an
-active quote refresh or chart inspection.
+`src/app/update.ts` registers the worker with `registerType: 'autoUpdate'`, suppresses immediate
+mid-session reloads via `onNeedReload`, and invokes `window.location.reload()` directly once
+`document.visibilityState === 'hidden'`. Background updates never interrupt an active quote refresh
+or chart inspection, while ensuring installed PWAs actually pick up new builds after backgrounding.
 
 PWA icons are generated deterministically without image libraries by `scripts/make-icons.ts` into
 `public/icons/`.

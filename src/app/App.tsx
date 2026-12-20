@@ -1,7 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { HashRouter, Navigate, Route, Routes, useNavigate, useParams } from 'react-router-dom';
-import { VALID_CUSTOM_TICKER } from '@/data/marketService';
-import { fallbackTradableInfo, getCatalogByAssetClass, normalizeSymbol } from '@/domain/catalog';
+import {
+  fallbackTradableInfo,
+  getCatalogByAssetClass,
+  isValidSymbol,
+  normalizeSymbol,
+} from '@/domain/catalog';
 import type { BackupPayload, ThemeMode, TradableInfo } from '@/domain/types';
 import { HeroQuote } from '@/ui/components/HeroQuote';
 import { PriceChart } from '@/ui/components/PriceChart';
@@ -44,7 +48,7 @@ function parseRouteSymbol(rawParam: string | undefined): { symbol?: string; inva
   // react-router-dom already decodes route params; never call decodeURIComponent a second time
   // (a literal `%` such as `/#/asset/%25` would throw URIError).
   const normalized = normalizeSymbol(rawParam);
-  if (!normalized || !VALID_CUSTOM_TICKER.test(normalized)) {
+  if (!normalized || !isValidSymbol(normalized)) {
     return { symbol: undefined, invalid: true };
   }
   return { symbol: normalized, invalid: false };
@@ -76,7 +80,8 @@ function TrackerWorkspace() {
   // Recover invalid / malformed asset URLs (e.g., `/#/asset/%25`) cleanly back to a valid route.
   useEffect(() => {
     if (parsedRoute.invalid) {
-      navigate(`/asset/${encodeURIComponent(selectedSymbol)}`, { replace: true });
+      const safeTarget = isValidSymbol(selectedSymbol) ? selectedSymbol : 'META';
+      navigate(`/asset/${encodeURIComponent(safeTarget)}`, { replace: true });
     }
   }, [parsedRoute.invalid, selectedSymbol, navigate]);
 
@@ -86,7 +91,7 @@ function TrackerWorkspace() {
 
   const handleSelectSymbol = (symbol: string) => {
     const normalized = normalizeSymbol(symbol);
-    if (!normalized) return;
+    if (!normalized || !isValidSymbol(normalized)) return;
     store.selectSymbol(normalized);
     setMobileTab('market');
     navigate(`/asset/${encodeURIComponent(normalized)}`);
@@ -271,6 +276,7 @@ function TrackerWorkspace() {
               <PriceChart
                 series={chart}
                 expectedSymbol={selectedSymbol}
+                dataMode={settings.dataMode}
                 referenceQuote={activeQuote}
                 assetClass={activeInfo.assetClass}
                 activeRange={activeRange}

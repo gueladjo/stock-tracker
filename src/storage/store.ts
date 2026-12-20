@@ -1,4 +1,9 @@
-import { DEFAULT_WATCHLIST_SYMBOLS, fallbackTradableInfo, normalizeSymbol } from '@/domain/catalog';
+import {
+  DEFAULT_WATCHLIST_SYMBOLS,
+  fallbackTradableInfo,
+  isValidSymbol,
+  normalizeSymbol,
+} from '@/domain/catalog';
 import type {
   AppSettings,
   AssetClass,
@@ -13,6 +18,7 @@ import type {
 
 export const STORAGE_KEY = 'stock-tracker:v1';
 export const ROLLBACK_KEY = 'stock-tracker:rollback:v1';
+export const MAX_CACHED_QUOTES = 60;
 
 export interface StorageLike {
   getItem(key: string): string | null;
@@ -163,7 +169,7 @@ export function normalizeWatchlist(input: unknown): WatchlistItem[] {
     const obj = item as Record<string, unknown>;
     if (typeof obj.symbol !== 'string') continue;
     const symbol = normalizeSymbol(obj.symbol);
-    if (!symbol || seen.has(symbol)) continue;
+    if (!symbol || !isValidSymbol(symbol) || seen.has(symbol)) continue;
     seen.add(symbol);
 
     const fallback = fallbackTradableInfo(symbol);
@@ -189,23 +195,49 @@ export function normalizeWatchlist(input: unknown): WatchlistItem[] {
   return out;
 }
 
+export function pruneCachedQuotes(
+  cachedQuotes: Record<string, Quote>,
+  prioritySymbols: readonly string[] = [],
+  maxEntries = MAX_CACHED_QUOTES,
+): Record<string, Quote> {
+  const entries = Object.entries(cachedQuotes).filter(
+    ([key, quote]) => isValidSymbol(key) && quote && quote.source !== 'demo',
+  );
+  if (entries.length <= maxEntries) {
+    return Object.fromEntries(entries.map(([key, quote]) => [normalizeSymbol(key), quote]));
+  }
+  const prioritySet = new Set(prioritySymbols.map(normalizeSymbol));
+  entries.sort(([keyA, quoteA], [keyB, quoteB]) => {
+    const prioDiff =
+      Number(prioritySet.has(normalizeSymbol(keyB))) - Number(prioritySet.has(normalizeSymbol(keyA)));
+    if (prioDiff !== 0) return prioDiff;
+    return (quoteB.fetchedAt ?? 0) - (quoteA.fetchedAt ?? 0);
+  });
+  return Object.fromEntries(
+    entries.slice(0, maxEntries).map(([key, quote]) => [normalizeSymbol(key), quote]),
+  );
+}
+
 function normalizeCachedQuotes(input: unknown): Record<string, Quote> {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return {};
   const out: Record<string, Quote> = {};
   for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
+    const normalizedKey = normalizeSymbol(key);
+    if (!isValidSymbol(normalizedKey)) continue;
     if (!value || typeof value !== 'object') continue;
     const q = value as Partial<Quote>;
     if (
       typeof q.symbol === 'string' &&
+      isValidSymbol(q.symbol) &&
       typeof q.livePrice === 'number' &&
       Number.isFinite(q.livePrice) &&
       typeof q.regularPrice === 'number' &&
       Number.isFinite(q.regularPrice)
     ) {
-      out[normalizeSymbol(key)] = { ...(q as Quote), cached: true };
+      out[normalizedKey] = { ...(q as Quote), cached: true };
     }
   }
-  return out;
+  return pruneCachedQuotes(out);
 }
 
 export function loadState(storage: StorageLike, buildWorkerUrl = ''): PersistedState {
@@ -222,7 +254,7 @@ export function loadState(storage: StorageLike, buildWorkerUrl = ''): PersistedS
     const watchlist = normalizeWatchlist(parsed.watchlist);
     const settings = normalizeSettings(parsed.settings, buildWorkerUrl);
     const selectedSymbol =
-      typeof parsed.selectedSymbol === 'string' && normalizeSymbol(parsed.selectedSymbol)
+      typeof parsed.selectedSymbol === 'string' && isValidSymbol(parsed.selectedSymbol)
         ? normalizeSymbol(parsed.selectedSymbol)
         : (watchlist[0]?.symbol ?? 'META');
     const cachedQuotes = normalizeCachedQuotes(parsed.cachedQuotes);
@@ -281,16 +313,17 @@ export function loadRollbackSnapshot(
     const parsed = JSON.parse(raw) as { savedAt?: unknown; state?: unknown };
     if (typeof parsed.savedAt !== 'number' || !parsed.state || typeof parsed.state !== 'object') return null;
     const obj = parsed.state as Record<string, unknown>;
+    const watchlist = normalizeWatchlist(obj.watchlist);
     return {
       savedAt: parsed.savedAt,
       state: {
         version: 1,
-        watchlist: normalizeWatchlist(obj.watchlist),
+        watchlist,
         settings: normalizeSettings(obj.settings, buildWorkerUrl),
         selectedSymbol:
-          typeof obj.selectedSymbol === 'string' && normalizeSymbol(obj.selectedSymbol)
+          typeof obj.selectedSymbol === 'string' && isValidSymbol(obj.selectedSymbol)
             ? normalizeSymbol(obj.selectedSymbol)
-            : 'META',
+            : (watchlist[0]?.symbol ?? 'META'),
         cachedQuotes: {},
       },
     };
@@ -305,7 +338,9 @@ export function addToWatchlist(
   nowMs = Date.now(),
 ): WatchlistItem[] {
   const symbol = normalizeSymbol(info.symbol);
-  if (!symbol || watchlist.some((item) => item.symbol === symbol)) return [...watchlist];
+  if (!symbol || !isValidSymbol(symbol) || watchlist.some((item) => item.symbol === symbol)) {
+    return [...watchlist];
+  }
   return [
     ...watchlist,
     {

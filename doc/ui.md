@@ -16,21 +16,23 @@ StockTracker 24h adapts the clean, high-contrast visual structure of Google Fina
 
 ### Top bar & search (`App.tsx`, `SearchBar.tsx`)
 
-- Brand mark (`24h StockTracker`), live search combobox (`/` keyboard shortcut, `ArrowUp`/`ArrowDown`
-  / `Enter` / `Escape`), data-source status pill, manual refresh button, Light/Dark toggle, and
-  Settings trigger.
+- Brand mark (`24h StockTracker`), live search combobox (`/` keyboard shortcut—disabled inside inputs
+  and while modal dialogs are open—plus `ArrowUp`/`ArrowDown` / `Enter` / `Escape`), data-source
+  status pill, manual refresh button, Light/Dark toggle, and Settings trigger.
 - When a Cloudflare Worker or live crypto request fails, the status pill flips from green (`Live · Worker`)
   to red (`Worker Error`) or amber (`Worker Degraded`), and a prominent `role="alert"` callout banner
   below the top bar explains the failure, shows a concrete fix hint (such as the exact `ALLOWED_ORIGINS`
   value for the current browser origin), and provides **Retry**, **Settings**, and **Use Demo** buttons.
 - Search evaluates built-in catalog matches synchronously (supporting multiword token matching) so
-  pressing `Enter` immediately resolves the current query without racing debounced Worker
-  `/api/search` requests. Whole-word company-name queries (e.g., `"apple"`, `"tesla"`) never
-  synthesize fake US equities beside verified matches; offline/degraded custom-ticker fallbacks are
-  placed at the end and explicitly badged `Custom ticker`. While Worker search is in flight or when a
-  query (including unmatched multiword queries) returns zero matches, the dropdown renders explicit
-  `Searching live symbols…` / `No matching symbols…` feedback instead of closing silently. If remote
-  search fails (e.g., HTTP `502`), local suggestions stay available with an inline status note.
+  pressing `Enter` on catalog entries resolves immediately without racing debounced Worker
+  `/api/search` requests; for non-catalog queries in Worker mode, pressing `Enter` while live search
+  is still in flight awaits `/api/search` instead of synthesizing a bogus custom ticker. Whole-word
+  company-name queries (e.g., `"apple"`, `"tesla"`) never synthesize fake US equities beside verified
+  matches; offline/degraded custom-ticker fallbacks are placed at the end and explicitly badged
+  `Custom ticker`. While Worker search is in flight or when a query (including unmatched multiword
+  queries) returns zero matches, the dropdown renders explicit `Searching live symbols…` /
+  `No matching symbols…` feedback instead of closing silently. If remote search fails (e.g., HTTP
+  `502`), local suggestions stay available with an inline status note.
 
 ### Hero 24h quote (`HeroQuote.tsx`)
 

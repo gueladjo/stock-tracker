@@ -7,7 +7,9 @@ import {
   createSafeBrowserStorage,
   loadRollbackSnapshot,
   loadState,
+  MAX_CACHED_QUOTES,
   moveWatchlistItem,
+  pruneCachedQuotes,
   removeFromWatchlist,
   ROLLBACK_KEY,
   sanitizeWorkerUrl,
@@ -16,6 +18,7 @@ import {
   STORAGE_KEY,
   type StorageLike,
 } from '@/storage/store';
+import { getDemoQuote } from '@/data/providers/demo';
 
 function makeMemoryStorage(): StorageLike {
   const map = new Map<string, string>();
@@ -122,5 +125,38 @@ describe('local persistence and JSON backup', () => {
     const state = createDefaultState();
     expect(saveState(handle.storage, state)).toBe(true);
     expect(loadState(handle.storage).selectedSymbol).toBe('META');
+  });
+
+  it('validates symbols uniformly across backup/storage and caps cachedQuotes by priority and recency', () => {
+    const parsed = parseBackupJson(
+      JSON.stringify({
+        app: 'stock-tracker',
+        version: 1,
+        watchlist: [
+          { symbol: 'M&M.NS', name: 'Mahindra & Mahindra' },
+          { symbol: 'OFFICIALTRUMP-USD', name: 'Official Trump USD' },
+          { symbol: 'BAD TICKER!' },
+          { symbol: 'BRK/B' },
+          { symbol: '%' },
+        ],
+        selectedSymbol: 'BAD TICKER!',
+      }),
+    );
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.payload.watchlist.map((w) => w.symbol)).toEqual(['M&M.NS', 'OFFICIALTRUMP-USD']);
+      expect(parsed.payload.selectedSymbol).toBe('M&M.NS');
+    }
+
+    // Build 70 cached quotes and verify pruning retains priority symbols + freshest entries up to MAX_CACHED_QUOTES
+    const manyQuotes: Record<string, ReturnType<typeof getDemoQuote>> = {};
+    for (let i = 0; i < MAX_CACHED_QUOTES + 10; i++) {
+      const sym = `SYM${i}`;
+      manyQuotes[sym] = { ...getDemoQuote(sym), source: 'worker', fetchedAt: 1000 + i };
+    }
+    const pruned = pruneCachedQuotes(manyQuotes, ['SYM0']);
+    expect(Object.keys(pruned).length).toBe(MAX_CACHED_QUOTES);
+    expect('SYM0' in pruned).toBe(true);
+    expect(`SYM${MAX_CACHED_QUOTES + 9}` in pruned).toBe(true);
   });
 });

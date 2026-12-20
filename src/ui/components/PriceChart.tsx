@@ -11,6 +11,7 @@ import {
   type ChartPoint,
   type ChartRange,
   type ChartSeries,
+  type DataMode,
   type Quote,
   type TimezoneMode,
   type TradingSession,
@@ -19,6 +20,7 @@ import {
 interface PriceChartProps {
   series: ChartSeries;
   expectedSymbol: string;
+  dataMode?: DataMode;
   referenceQuote?: Quote;
   assetClass: AssetClass;
   activeRange: ChartRange;
@@ -109,6 +111,7 @@ function buildSegments(
 export function PriceChart({
   series,
   expectedSymbol,
+  dataMode,
   referenceQuote,
   assetClass,
   activeRange,
@@ -121,7 +124,10 @@ export function PriceChart({
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
-  const isStaleSeries = series.symbol !== expectedSymbol || series.range !== activeRange;
+  const isStaleSeries =
+    series.symbol !== expectedSymbol ||
+    series.range !== activeRange ||
+    (loading && dataMode === 'worker' && series.source === 'demo');
   const isEquityLike = assetClass === 'equity' || assetClass === 'etf';
   const showSessionView = activeRange === '1D' && isEquityLike;
 
@@ -233,10 +239,13 @@ export function PriceChart({
       }
     }
 
-    const xTickCount = 5;
+    const maxXTicks = Math.min(5, visiblePoints.length);
+    const seenTickIndices = new Set<number>();
     const xTicks: { timestamp: number; x: number }[] = [];
-    for (let i = 0; i < xTickCount; i++) {
-      const idx = Math.round((i / (xTickCount - 1)) * (visiblePoints.length - 1));
+    for (let i = 0; i < maxXTicks; i++) {
+      const idx = maxXTicks === 1 ? 0 : Math.round((i / (maxXTicks - 1)) * (visiblePoints.length - 1));
+      if (seenTickIndices.has(idx)) continue;
+      seenTickIndices.add(idx);
       const pt = visiblePoints[idx]!;
       xTicks.push({ timestamp: pt.timestamp, x: toX(pt.timestamp) });
     }

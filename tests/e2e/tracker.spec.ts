@@ -171,10 +171,13 @@ test.describe('StockTracker 24h production build', () => {
       await page.getByRole('button', { name: 'Market', exact: true }).click();
     }
 
-    // #12 Settings modal traps keyboard focus and closes on Escape
+    // #12 Settings modal traps keyboard focus, ignores background "/" shortcut, and closes on Escape
     await page.getByRole('button', { name: 'Open settings' }).click();
     const dialog = page.getByRole('dialog');
     await expect(dialog).toBeVisible();
+    await page.keyboard.press('/');
+    const stayedInDialogAfterSlash = await dialog.evaluate((el) => el.contains(document.activeElement));
+    expect(stayedInDialogAfterSlash).toBe(true);
     await page.keyboard.press('Tab');
     const focusedInside = await dialog.evaluate((el) => el.contains(document.activeElement));
     expect(focusedInside).toBe(true);
@@ -259,6 +262,8 @@ test.describe('StockTracker 24h production build', () => {
     await expect(page.getByTestId('hero-live-pct')).toHaveClass(/pct-pill--down/);
     await expect(page.locator('svg.chart-svg')).toContainText('UTC open 47,040.60');
     await expect(page.locator('svg.chart-svg path[stroke="var(--color-down)"]').first()).toBeVisible();
+    // 2-point sparse chart must emit exactly 2 unique X-axis ticks (no stacked duplicate labels)
+    await expect(page.locator('svg.chart-svg text.chart-axis-text[y="282"]')).toHaveCount(2);
 
     // #06 Slow chart switch shows loading state instead of previous symbol chart,
     // and #09 Regular Only shows unavailable state when feed has only extended-hours ticks
@@ -401,6 +406,27 @@ test.describe('StockTracker 24h production build', () => {
           });
           return;
         }
+        if (q === 'oracle') {
+          await new Promise((r) => setTimeout(r, 150));
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            headers: cors,
+            body: JSON.stringify({
+              results: [
+                {
+                  symbol: 'ORCL',
+                  name: 'Oracle Corporation',
+                  exchange: 'NYQ',
+                  assetClass: 'equity',
+                  currency: 'USD',
+                  supports24h: true,
+                },
+              ],
+            }),
+          });
+          return;
+        }
         await route.fulfill({
           status: 200,
           contentType: 'application/json',
@@ -487,6 +513,28 @@ test.describe('StockTracker 24h production build', () => {
             regularChange: -0.0105,
             regularChangePercent: -2.7487,
             regularTime: tsNow,
+          },
+          ORCL: {
+            symbol: 'ORCL',
+            name: 'Oracle Corporation',
+            exchange: 'NYSE',
+            currency: 'USD',
+            assetClass: 'equity',
+            supports24h: true,
+            regularPrice: 185.4,
+            regularTime: tsNow,
+            previousClose: 182.0,
+          },
+          'M&M.NS': {
+            symbol: 'M&M.NS',
+            name: 'Mahindra & Mahindra Limited',
+            exchange: 'NSI',
+            currency: 'INR',
+            assetClass: 'equity',
+            supports24h: true,
+            regularPrice: 3015.5,
+            regularTime: tsNow,
+            previousClose: 2990.0,
           },
         };
         const quotes = syms.map((s) => catalog[s]).filter(Boolean);
@@ -594,9 +642,59 @@ test.describe('StockTracker 24h production build', () => {
     await expect(page.locator('.stats-grid')).toContainText('24h ref');
     await expect(page.locator('.stats-grid')).toContainText('0.7920');
 
-    // 5. Navigating directly to an invalid symbol (/asset/APPLE) in Worker mode shows an unavailable state, never fake sample prices
+    // 5. Fast Enter on non-catalog company name ("oracle") awaits live Worker search and opens ORCL (never fake ORACLE)
+    await search.click();
+    await search.fill('oracle');
+    await search.press('Enter');
+    await expect(page.getByRole('heading', { name: 'Oracle Corporation' })).toBeVisible();
+    expect(page.url()).toContain('#/asset/ORCL');
+
+    // 6. Valid international Yahoo symbols containing "&" (M&M.NS) deep-link cleanly without redirecting away
+    await page.goto('/#/asset/M%26M.NS');
+    await expect(page.getByRole('heading', { name: 'Mahindra & Mahindra Limited' })).toBeVisible();
+    expect(page.url()).toContain('#/asset/M%26M.NS');
+
+    // 7. Navigating directly to an invalid symbol (/asset/APPLE) in Worker mode shows an unavailable state, never fake sample prices
     await page.goto('/#/asset/APPLE');
     await expect(page.getByTestId('quote-unavailable')).toContainText('No live quote found for APPLE');
     await expect(page.getByTestId('hero-live-price')).toHaveCount(0);
+  });
+
+  test('purges stale synthetic demo quotes immediately when switching from Demo into Worker mode', async ({
+    page,
+  }) => {
+    const delayedWorker = 'https://delayed-switch.example.workers.dev';
+    await page.route(`${delayedWorker}/**`, async (route) => {
+      await new Promise((r) => setTimeout(r, 300));
+      const url = new URL(route.request().url());
+      if (url.pathname === '/api/quotes') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          headers: { 'Access-Control-Allow-Origin': '*' },
+          body: JSON.stringify({ quotes: [] }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 404,
+        contentType: 'application/json',
+        headers: { 'Access-Control-Allow-Origin': '*' },
+        body: JSON.stringify({ error: 'Symbol APPLE not found', code: 'NOT_FOUND' }),
+      });
+    });
+
+    await page.goto('/#/asset/APPLE');
+    await expect(page.getByTestId('hero-live-price')).toBeVisible();
+
+    await page.getByRole('button', { name: 'Open settings' }).click();
+    await page.getByLabel('Cloudflare Worker URL').fill(delayedWorker);
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await page.keyboard.press('Escape');
+
+    // Must immediately show loading (never synthetic Demo price under Live · Worker), then unavailable
+    await expect(page.getByTestId('quote-loading')).toBeVisible();
+    await expect(page.getByTestId('hero-live-price')).toHaveCount(0);
+    await expect(page.getByTestId('quote-unavailable')).toBeVisible();
   });
 });

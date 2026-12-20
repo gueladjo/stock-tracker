@@ -5,6 +5,7 @@ export interface WorkerEnv {
 }
 
 const VALID_RANGES = new Set<WorkerChartRange>(['1D', '5D', '1M', '6M', 'YTD', '1Y', '5Y', 'MAX']);
+const VALID_WORKER_SYMBOL = /^[A-Z0-9^][A-Z0-9.\-=^&_]{0,23}$/;
 
 function resolveAllowedOrigin(request: Request, env?: WorkerEnv): string | null {
   const configured = (env?.ALLOWED_ORIGINS ?? '*').trim();
@@ -135,6 +136,13 @@ export async function handleWorkerRequest(
           allowOrigin,
         );
       }
+      if (symbols.some((sym) => !VALID_WORKER_SYMBOL.test(sym))) {
+        return jsonResponse(
+          { error: 'Invalid ticker symbol in `symbols` query parameter', code: 'BAD_REQUEST' },
+          400,
+          allowOrigin,
+        );
+      }
       const outcome = await fetchYahooQuotes(symbols, fetchFn);
       if (outcome.quotes.length === 0 && outcome.upstreamError && !outcome.notFound) {
         return jsonResponse(
@@ -156,6 +164,13 @@ export async function handleWorkerRequest(
       if (!symbol) {
         return jsonResponse(
           { error: 'Missing required `symbol` query parameter', code: 'BAD_REQUEST' },
+          400,
+          allowOrigin,
+        );
+      }
+      if (!VALID_WORKER_SYMBOL.test(symbol)) {
+        return jsonResponse(
+          { error: `Invalid ticker symbol: ${symbol}`, code: 'BAD_REQUEST' },
           400,
           allowOrigin,
         );

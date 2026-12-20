@@ -1,4 +1,4 @@
-import { normalizeSymbol } from '@/domain/catalog';
+import { isValidSymbol, normalizeSymbol } from '@/domain/catalog';
 import type { BackupPayload, PersistedState } from '@/domain/types';
 import { normalizeSettings, normalizeWatchlist } from './store';
 
@@ -53,7 +53,7 @@ export function parseBackupJson(rawText: string, buildWorkerUrl = ''): ParseBack
   const watchlist = normalizeWatchlist(obj.watchlist);
   const settings = normalizeSettings(obj.settings, buildWorkerUrl);
   const selectedSymbol =
-    typeof obj.selectedSymbol === 'string' && normalizeSymbol(obj.selectedSymbol)
+    typeof obj.selectedSymbol === 'string' && isValidSymbol(obj.selectedSymbol)
       ? normalizeSymbol(obj.selectedSymbol)
       : (watchlist[0]?.symbol ?? 'META');
 

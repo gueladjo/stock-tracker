@@ -24,8 +24,12 @@ All user state lives locally in the browser's `localStorage` (`src/storage/store
 
 ### Defensive normalization
 
-- `loadState()` tolerates missing keys, malformed JSON, unknown enum values, and duplicate symbols,
-  falling back cleanly to defaults without throwing.
+- `loadState()`, `normalizeWatchlist()`, and `parseBackupJson()` validate symbols against the
+  canonical `VALID_SYMBOL_PATTERN` (`src/domain/catalog.ts`), tolerate missing keys, malformed JSON,
+  unknown enum values, and duplicate symbols, and fall back cleanly to defaults without throwing.
+- `cachedQuotes` is capped at `MAX_CACHED_QUOTES` (60 entries, prioritizing active watchlist/tracked
+  symbols and freshest timestamps). If `saveState()` hits a quota error, `useTrackerStore` retries
+  without volatile `cachedQuotes` and surfaces a storage warning banner if persistence still fails.
 - `sanitizeWorkerUrl()` strips trailing slashes and permits only `http:` or `https:` URLs, rejecting
   unsafe schemes (`javascript:`, `data:`, etc.).
 - If `dataMode === 'worker'` but `workerUrl` is empty, `normalizeSettings()` downgrades `dataMode` to
@@ -38,8 +42,9 @@ All user state lives locally in the browser's `localStorage` (`src/storage/store
 
 ## Cross-tab synchronization
 
-`useTrackerStore()` listens for browser `storage` events on `STORAGE_KEY` so watchlist edits or
-theme changes made in one tab propagate immediately to other open tabs.
+`useTrackerStore()` listens for browser `storage` events on `STORAGE_KEY`, `ROLLBACK_KEY`, and
+storage clear (`e.key === null`) so watchlist, theme, and rollback changes propagate immediately to
+other open tabs without echoing redundant writes back to `localStorage`.
 
 ## JSON Backup, Import, and Rollback
 

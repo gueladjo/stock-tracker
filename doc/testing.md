@@ -28,9 +28,12 @@ functions so results are deterministic across timezones and offline environments
   sanitization, watchlist add/dedupe/reorder/remove, JSON backup round-trip, and rollback snapshots.
 - `tests/unit/providers.test.ts` — deterministic Demo provider (`DEMO_NOW_MS`), Kraken Ticker/OHLC
   parsing, Worker client parsing, and `marketService` fallback warnings on upstream errors.
-- `tests/unit/worker.test.ts` — Cloudflare Worker `handleWorkerRequest()` covering `/api/health`,
-  CORS origin allowlists, Yahoo `v7` crumb/quote parsing with `overnightMarketPrice`, automatic `v8`
-  chart fallback on crumb failure, and parameter validation (`400`/`403`/`405`).
+- `tests/unit/worker.test.ts` — Cloudflare Worker `handleWorkerRequest()` covering `/api/health`
+  (including direct no-`Origin` checks), CORS origin allowlists, Yahoo `v7` crumb/quote parsing with
+  `overnightMarketPrice` and dividend yield scaling, automatic `v8` chart fallback on crumb failure,
+  upstream network/non-JSON `502` classification, and parameter/symbol validation (`400`/`403`/`405`).
+- `tests/unit/update.test.ts` — Deferred PWA reload trigger (`initPwaUpdates`) firing once on
+  `visibilitychange` (`hidden`) after `onNeedReload`.
 
 ## End-to-end tests (`tests/e2e/tracker.spec.ts`)
 

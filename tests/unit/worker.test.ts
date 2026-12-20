@@ -168,6 +168,16 @@ describe('Cloudflare Worker proxy', () => {
       new Request('https://worker.test/api/chart?symbol=META&range=99Y'),
     );
     expect(badRange.status).toBe(400);
+
+    const badChartSymbol = await handleWorkerRequest(
+      new Request('https://worker.test/api/chart?symbol=..%2Fetc&range=1D'),
+    );
+    expect(badChartSymbol.status).toBe(400);
+
+    const badQuoteSymbol = await handleWorkerRequest(
+      new Request('https://worker.test/api/quotes?symbols=META,BAD%20TICKER!'),
+    );
+    expect(badQuoteSymbol.status).toBe(400);
   });
 
   it('returns HTTP 502 with CORS headers when upstream Yahoo fails and supports /api/health?probe=1', async () => {

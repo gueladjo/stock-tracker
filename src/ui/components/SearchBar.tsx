@@ -1,11 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  searchAssets,
-  searchLocalAssets,
-  VALID_CUSTOM_TICKER,
-  type SearchResultItem,
-} from '@/data/marketService';
-import { fallbackTradableInfo, normalizeSymbol } from '@/domain/catalog';
+import { searchAssets, searchLocalAssets, type SearchResultItem } from '@/data/marketService';
+import { normalizeSymbol } from '@/domain/catalog';
 import { assetClassLabel } from '@/domain/sessions';
 import type { AppSettings, TradableInfo } from '@/domain/types';
 
@@ -28,6 +23,7 @@ export function SearchBar({ settings, followedSymbols, inputRef, onSelect, onTog
   const [activeIndex, setActiveIndex] = useState(0);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const internalInputRef = useRef<HTMLInputElement | null>(null);
+  const enterAbortRef = useRef<AbortController | null>(null);
   const actualInputRef = inputRef ?? internalInputRef;
 
   const isWorkerSearch = settings.dataMode === 'worker' && Boolean(settings.workerUrl);
@@ -62,6 +58,12 @@ export function SearchBar({ settings, followedSymbols, inputRef, onSelect, onTog
     };
   }, [query, trimmedQuery, isWorkerSearch, settings]);
 
+  useEffect(() => {
+    return () => {
+      enterAbortRef.current?.abort();
+    };
+  }, []);
+
   const activeRemote = isWorkerSearch && remoteState && remoteState.query === query ? remoteState : null;
   const isSearchingRemote = isWorkerSearch && trimmedQuery.length > 0 && activeRemote === null;
   const results = activeRemote ? activeRemote.results : localResults;
@@ -79,25 +81,30 @@ export function SearchBar({ settings, followedSymbols, inputRef, onSelect, onTog
     return () => window.removeEventListener('pointerdown', onPointerDown);
   }, []);
 
-  // Global "/" shortcut to focus search
+  // Global "/" shortcut to focus search (disabled while typing or while a modal dialog is open)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return;
+      const active = document.activeElement;
       if (
-        e.key === '/' &&
-        document.activeElement?.tagName !== 'INPUT' &&
-        document.activeElement?.tagName !== 'TEXTAREA' &&
-        document.activeElement?.tagName !== 'SELECT'
+        active?.tagName === 'INPUT' ||
+        active?.tagName === 'TEXTAREA' ||
+        active?.tagName === 'SELECT' ||
+        (active instanceof HTMLElement && active.isContentEditable)
       ) {
-        e.preventDefault();
-        actualInputRef.current?.focus();
-        setOpen(true);
+        return;
       }
+      if (document.querySelector('[aria-modal="true"]')) return;
+      e.preventDefault();
+      actualInputRef.current?.focus();
+      setOpen(true);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [actualInputRef]);
 
   const choose = (item: TradableInfo) => {
+    enterAbortRef.current?.abort();
     onSelect(item);
     setQuery('');
     setOpen(false);
@@ -125,16 +132,32 @@ export function SearchBar({ settings, followedSymbols, inputRef, onSelect, onTog
     } else if (e.key === 'Enter') {
       const normalized = normalizeSymbol(query);
       const exact = normalized ? results.find((r) => r.symbol === normalized) : undefined;
-      const target =
-        (boundedIndex === 0 && exact ? exact : (results[boundedIndex] ?? exact ?? results[0])) ??
-        (isSearchingRemote && normalized && VALID_CUSTOM_TICKER.test(normalized)
-          ? fallbackTradableInfo(normalized)
-          : undefined);
+      const target = boundedIndex === 0 && exact ? exact : (results[boundedIndex] ?? exact ?? results[0]);
       if (target) {
         e.preventDefault();
         choose(target);
+        return;
+      }
+      if (isSearchingRemote && trimmedQuery) {
+        e.preventDefault();
+        enterAbortRef.current?.abort();
+        const controller = new AbortController();
+        enterAbortRef.current = controller;
+        const submittedQuery = query;
+        void searchAssets(submittedQuery, settings, fetch, controller.signal).then((res) => {
+          if (controller.signal.aborted) return;
+          const remoteExact = normalized ? res.results.find((r) => r.symbol === normalized) : undefined;
+          const resolved = remoteExact ?? res.results[0];
+          if (resolved) {
+            choose(resolved);
+          } else {
+            setRemoteState({ query: submittedQuery, results: res.results, error: res.remoteError });
+            setOpen(true);
+          }
+        });
       }
     } else if (e.key === 'Escape') {
+      enterAbortRef.current?.abort();
       setOpen(false);
       actualInputRef.current?.blur();
     }
@@ -160,6 +183,7 @@ export function SearchBar({ settings, followedSymbols, inputRef, onSelect, onTog
           value={query}
           onFocus={() => setOpen(true)}
           onChange={(e) => {
+            enterAbortRef.current?.abort();
             setQuery(e.target.value);
             setActiveIndex(0);
             setOpen(true);

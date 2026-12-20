@@ -1,4 +1,4 @@
-import { fallbackTradableInfo, normalizeSymbol } from '@/domain/catalog';
+import { fallbackTradableInfo, isValidSymbol, normalizeSymbol } from '@/domain/catalog';
 import { resolveQuote, type RawQuoteInput } from '@/domain/pricing';
 import { classifyTradingSession, computeSessionBands } from '@/domain/sessions';
 import type {
@@ -443,7 +443,7 @@ export async function searchWorkerTradables(
   );
   if (!Array.isArray(body.results)) return [];
   return body.results
-    .filter((item) => item && typeof item.symbol === 'string')
+    .filter((item) => item && typeof item.symbol === 'string' && isValidSymbol(item.symbol))
     .map((item) => {
       const sym = normalizeSymbol(item.symbol);
       const fb = fallbackTradableInfo(sym);

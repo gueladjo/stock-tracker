@@ -1,4 +1,11 @@
-import { fallbackTradableInfo, lookupCatalogItem, normalizeSymbol, searchCatalog } from '@/domain/catalog';
+import {
+  fallbackTradableInfo,
+  isValidSymbol,
+  lookupCatalogItem,
+  normalizeSymbol,
+  searchCatalog,
+  VALID_SYMBOL_PATTERN,
+} from '@/domain/catalog';
 import type { AppSettings, ChartRange, ChartSeries, Quote, TradableInfo } from '@/domain/types';
 import { getDemoChart, getDemoQuotes } from './providers/demo';
 import { fetchKrakenChart, fetchKrakenQuotes, isKrakenSupported } from './providers/kraken';
@@ -354,7 +361,7 @@ export async function loadChart(
   return { series: getDemoChart(normalized, range) };
 }
 
-export const VALID_CUSTOM_TICKER = /^[A-Z0-9^][A-Z0-9.\-=^]{0,14}$/;
+export const VALID_CUSTOM_TICKER = VALID_SYMBOL_PATTERN;
 
 /**
  * Detect when the user's single-word query already matches a whole word in a verified asset name
@@ -373,7 +380,7 @@ function buildCustomFallbackItem(
   trimmed: string,
   verified: readonly TradableInfo[],
 ): SearchResultItem | undefined {
-  if (!trimmed || !VALID_CUSTOM_TICKER.test(trimmed)) return undefined;
+  if (!trimmed || !isValidSymbol(trimmed)) return undefined;
   if (verified.some((m) => m.symbol === trimmed)) return undefined;
   if (hasWholeWordNameMatch(verified, trimmed)) return undefined;
   return { ...fallbackTradableInfo(trimmed), isCustomFallback: true };

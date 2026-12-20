@@ -341,8 +341,19 @@ const CATALOG_MAP = new Map<string, TradableInfo>(
   TRADABLES_CATALOG.map((item) => [item.symbol.toUpperCase(), item]),
 );
 
+/**
+ * Canonical ticker symbol validator supporting US and international Yahoo Finance symbols
+ * (e.g., `META`, `BRK-B`, `BTC-USD`, `^GSPC`, `GC=F`, `M&M.NS`, `OFFICIALTRUMP-USD`) while
+ * rejecting whitespace, slashes, query/fragment delimiters, percent-encodings, and `.`/`..`.
+ */
+export const VALID_SYMBOL_PATTERN = /^[A-Z0-9^][A-Z0-9.\-=^&_]{0,23}$/;
+
 export function normalizeSymbol(raw: string): string {
   return raw.trim().toUpperCase();
+}
+
+export function isValidSymbol(raw: string): boolean {
+  return VALID_SYMBOL_PATTERN.test(normalizeSymbol(raw));
 }
 
 export function inferAssetClassFromSymbol(symbol: string): AssetClass {

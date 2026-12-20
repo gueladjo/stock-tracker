@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { loadChart, loadQuotes, type DataIssue } from '@/data/marketService';
 import { getDemoChart, getDemoQuotes } from '@/data/providers/demo';
 import { isKrakenSupported } from '@/data/providers/kraken';
-import { getRelatedSymbols, lookupCatalogItem, normalizeSymbol } from '@/domain/catalog';
+import { getRelatedSymbols, isValidSymbol, lookupCatalogItem, normalizeSymbol } from '@/domain/catalog';
 import type {
   AppSettings,
   BackupPayload,
@@ -19,7 +19,9 @@ import {
   loadRollbackSnapshot,
   loadState,
   moveWatchlistItem,
+  pruneCachedQuotes,
   removeFromWatchlist,
+  ROLLBACK_KEY,
   saveRollbackSnapshot,
   saveState,
   STORAGE_KEY,
@@ -70,6 +72,30 @@ function emptyChartSeries(range: ChartRange): ChartSeries {
   };
 }
 
+function seedQuotesForMode(
+  dataMode: AppSettings['dataMode'],
+  symbols: readonly string[],
+  cachedQuotes: Record<string, Quote>,
+): Record<string, Quote> {
+  if (dataMode === 'demo') {
+    return getDemoQuotes(symbols);
+  }
+  if (dataMode === 'worker') {
+    return { ...cachedQuotes };
+  }
+  const nonKraken = symbols.filter((sym) => !isKrakenSupported(sym));
+  const krakenCached: Record<string, Quote> = {};
+  for (const [sym, quote] of Object.entries(cachedQuotes)) {
+    if (isKrakenSupported(sym) && quote.source !== 'demo') {
+      krakenCached[sym] = quote;
+    }
+  }
+  return {
+    ...getDemoQuotes(nonKraken),
+    ...krakenCached,
+  };
+}
+
 export function useTrackerStore(routeSymbol?: string, extraSymbols: readonly string[] = []): TrackerStore {
   const storageHandleRef = useRef<BrowserStorageHandle | null>(null);
   if (!storageHandleRef.current) {
@@ -88,26 +114,18 @@ export function useTrackerStore(routeSymbol?: string, extraSymbols: readonly str
     const related = getRelatedSymbols(selectedSymbol);
     const extras = extraSymbolsKey ? extraSymbolsKey.split(',') : [];
     const all = [selectedSymbol, ...extras, ...state.watchlist.map((w) => w.symbol), ...related];
-    return [...new Set(all.map(normalizeSymbol).filter(Boolean))];
+    return [...new Set(all.map(normalizeSymbol).filter(isValidSymbol))];
   }, [selectedSymbol, extraSymbolsKey, state.watchlist]);
 
   const symbolsKey = symbolsToTrack.join(',');
-  const quotesFetchKey = `${state.settings.dataMode}|${state.settings.workerUrl}|${symbolsKey}`;
+  const modeKey = `${state.settings.dataMode}|${state.settings.workerUrl}`;
+  const quotesFetchKey = `${modeKey}|${symbolsKey}`;
 
-  // Seed initial quotes immediately from persisted cache + deterministic demo so first paint is instant,
-  // while never inventing synthetic demo prices for unknown symbols in live Worker mode.
-  const [quotes, setQuotes] = useState<Record<string, Quote>>(() => {
-    const seedable =
-      state.settings.dataMode === 'worker'
-        ? symbolsToTrack.filter((sym) => lookupCatalogItem(sym) !== undefined)
-        : state.settings.dataMode === 'browser-direct'
-          ? symbolsToTrack.filter((sym) => !isKrakenSupported(sym))
-          : symbolsToTrack;
-    return {
-      ...getDemoQuotes(seedable),
-      ...state.cachedQuotes,
-    };
-  });
+  // Seed initial quotes strictly for the active data mode so demo samples never leak into Worker mode
+  // and cached live quotes never override Demo mode.
+  const [quotes, setQuotes] = useState<Record<string, Quote>>(() =>
+    seedQuotesForMode(state.settings.dataMode, symbolsToTrack, state.cachedQuotes),
+  );
   const [chart, setChart] = useState<ChartSeries>(() =>
     state.settings.dataMode === 'worker' && lookupCatalogItem(selectedSymbol) === undefined
       ? emptyChartSeries('1D')
@@ -117,9 +135,13 @@ export function useTrackerStore(routeSymbol?: string, extraSymbols: readonly str
   const [settledQuotesKey, setSettledQuotesKey] = useState<string>(() =>
     state.settings.dataMode === 'demo' ? quotesFetchKey : '',
   );
+  const [settledModeKey, setSettledModeKey] = useState<string>(() =>
+    state.settings.dataMode === 'demo' ? modeKey : '',
+  );
   const [chartLoading, setChartLoading] = useState(() => state.settings.dataMode !== 'demo');
   const [quotesIssue, setQuotesIssue] = useState<DataIssue | null>(null);
   const [chartIssue, setChartIssue] = useState<DataIssue | null>(null);
+  const [storageWriteFailed, setStorageWriteFailed] = useState(false);
   const [lastRefreshedAt, setLastRefreshedAt] = useState<number | null>(null);
   const [refreshNonce, setRefreshNonce] = useState(0);
   const [rollbackMeta, setRollbackMeta] = useState<{ savedAt: number } | null>(() => {
@@ -129,21 +151,41 @@ export function useTrackerStore(routeSymbol?: string, extraSymbols: readonly str
 
   // Keep refs to current state/settings/cachedQuotes for async effects and synchronous rollback checks
   const stateRef = useRef(state);
+  const skipNextPersistRef = useRef(false);
+  const prevQuotesModeKeyRef = useRef(modeKey);
+  const prevChartModeKeyRef = useRef(modeKey);
   useEffect(() => {
     stateRef.current = state;
   }, [state]);
 
-  // Persist state on change
+  // Persist state on change, retrying without volatile cachedQuotes if browser storage quota is exceeded.
   useEffect(() => {
-    saveState(storage, state);
+    if (skipNextPersistRef.current) {
+      skipNextPersistRef.current = false;
+      return;
+    }
+    if (saveState(storage, state)) {
+      setStorageWriteFailed(false);
+      return;
+    }
+    if (Object.keys(state.cachedQuotes).length > 0 && saveState(storage, { ...state, cachedQuotes: {} })) {
+      setStorageWriteFailed(false);
+      return;
+    }
+    setStorageWriteFailed(true);
   }, [storage, state]);
 
-  // Sync updates from other open browser tabs when localStorage is available
+  // Sync updates from other open browser tabs without writing redundant echoes back to localStorage.
   useEffect(() => {
     if (!storagePersistent) return;
     const onStorage = (e: StorageEvent) => {
-      if (e.key === STORAGE_KEY) {
+      if (e.key === STORAGE_KEY || e.key === null) {
+        skipNextPersistRef.current = true;
         setState(loadState(storage, BUILD_WORKER_URL));
+      }
+      if (e.key === ROLLBACK_KEY || e.key === null) {
+        const snap = loadRollbackSnapshot(storage, BUILD_WORKER_URL);
+        setRollbackMeta(snap ? { savedAt: snap.savedAt } : null);
       }
     };
     window.addEventListener('storage', onStorage);
@@ -156,10 +198,16 @@ export function useTrackerStore(routeSymbol?: string, extraSymbols: readonly str
     const controller = new AbortController();
     const settings = stateRef.current.settings;
     const cachedQuotes = stateRef.current.cachedQuotes;
+    const list = symbolsKey ? symbolsKey.split(',') : [];
+
+    if (prevQuotesModeKeyRef.current !== modeKey) {
+      prevQuotesModeKeyRef.current = modeKey;
+      setQuotes(seedQuotesForMode(settings.dataMode, list, cachedQuotes));
+      setQuotesIssue(null);
+    }
 
     const run = async () => {
       if (settings.dataMode !== 'demo') setQuotesLoading(true);
-      const list = symbolsKey ? symbolsKey.split(',') : [];
       const result = await loadQuotes(list, settings, fetch, cachedQuotes, controller.signal);
       if (cancelled || controller.signal.aborted) return;
 
@@ -173,13 +221,14 @@ export function useTrackerStore(routeSymbol?: string, extraSymbols: readonly str
       setQuotesIssue(result.issue ?? null);
       setLastRefreshedAt(Date.now());
       setSettledQuotesKey(quotesFetchKey);
+      setSettledModeKey(modeKey);
       setQuotesLoading(false);
 
-      // Persist ONLY genuinely fresh live quotes into localStorage cache (never fallback/missing symbols).
+      // Persist ONLY genuinely fresh live quotes into bounded localStorage cache (never fallback/missing symbols).
       if (settings.dataMode !== 'demo' && Object.keys(result.freshLiveQuotes).length > 0) {
         setState((prev) => ({
           ...prev,
-          cachedQuotes: { ...prev.cachedQuotes, ...result.freshLiveQuotes },
+          cachedQuotes: pruneCachedQuotes({ ...prev.cachedQuotes, ...result.freshLiveQuotes }, list),
         }));
       }
     };
@@ -189,13 +238,21 @@ export function useTrackerStore(routeSymbol?: string, extraSymbols: readonly str
       cancelled = true;
       controller.abort();
     };
-  }, [symbolsKey, quotesFetchKey, state.settings.dataMode, state.settings.workerUrl, refreshNonce]);
+  }, [symbolsKey, modeKey, quotesFetchKey, state.settings.dataMode, state.settings.workerUrl, refreshNonce]);
 
   // Fetch chart whenever selectedSymbol, activeRange, data settings, or manual refresh change.
   useEffect(() => {
     let cancelled = false;
     const controller = new AbortController();
     const settings = stateRef.current.settings;
+
+    if (prevChartModeKeyRef.current !== modeKey) {
+      prevChartModeKeyRef.current = modeKey;
+      if (settings.dataMode === 'worker') {
+        setChart(emptyChartSeries(activeRange));
+      }
+      setChartIssue(null);
+    }
 
     const run = async () => {
       if (settings.dataMode !== 'demo') setChartLoading(true);
@@ -211,7 +268,7 @@ export function useTrackerStore(routeSymbol?: string, extraSymbols: readonly str
       cancelled = true;
       controller.abort();
     };
-  }, [selectedSymbol, activeRange, state.settings.dataMode, state.settings.workerUrl, refreshNonce]);
+  }, [selectedSymbol, activeRange, modeKey, state.settings.dataMode, state.settings.workerUrl, refreshNonce]);
 
   // Auto-refresh polling for live modes while tab is visible.
   useEffect(() => {
@@ -227,7 +284,7 @@ export function useTrackerStore(routeSymbol?: string, extraSymbols: readonly str
 
   const selectSymbol = useCallback((symbol: string) => {
     const normalized = normalizeSymbol(symbol);
-    if (!normalized) return;
+    if (!normalized || !isValidSymbol(normalized)) return;
     setState((prev) => (prev.selectedSymbol === normalized ? prev : { ...prev, selectedSymbol: normalized }));
   }, []);
 
@@ -334,33 +391,62 @@ export function useTrackerStore(routeSymbol?: string, extraSymbols: readonly str
     return { ok: true, selectedSymbol: nextState.selectedSymbol, settings: nextState.settings };
   }, [storage]);
 
-  // Synchronously guarantee Demo quotes for offline / non-Kraken symbols, while never fabricating
-  // synthetic quotes for unloaded or unknown symbols in live Worker mode.
+  // Synchronously guarantee mode-accurate quotes on mode transitions and first paint without leaking
+  // synthetic Demo prices into live Worker mode or stale live cache into Demo mode.
   const resolvedQuotes = useMemo(() => {
     if (state.settings.dataMode === 'worker') {
-      return quotes;
+      return settledModeKey === modeKey ? quotes : state.cachedQuotes;
     }
-    const missing = symbolsToTrack.filter((sym) => !(sym in quotes));
-    if (missing.length === 0) return quotes;
     if (state.settings.dataMode === 'demo') {
-      return { ...quotes, ...getDemoQuotes(missing) };
+      const demoOut: Record<string, Quote> = {};
+      for (const sym of symbolsToTrack) {
+        const existing = quotes[sym];
+        if (existing && existing.source === 'demo') {
+          demoOut[sym] = existing;
+        }
+      }
+      const missing = symbolsToTrack.filter((sym) => !(sym in demoOut));
+      return missing.length > 0 ? { ...demoOut, ...getDemoQuotes(missing) } : demoOut;
     }
-    const nonKraken = missing.filter((sym) => !isKrakenSupported(sym));
-    return nonKraken.length > 0 ? { ...quotes, ...getDemoQuotes(nonKraken) } : quotes;
-  }, [quotes, symbolsToTrack, state.settings.dataMode]);
+    const out: Record<string, Quote> = {};
+    const missingNonKraken: string[] = [];
+    for (const sym of symbolsToTrack) {
+      const existing = quotes[sym];
+      if (isKrakenSupported(sym)) {
+        if (existing && (existing.source !== 'demo' || settledModeKey === modeKey)) {
+          out[sym] = existing;
+        } else if (state.cachedQuotes[sym] && state.cachedQuotes[sym]!.source !== 'demo') {
+          out[sym] = state.cachedQuotes[sym]!;
+        }
+      } else if (existing && existing.source === 'demo') {
+        out[sym] = existing;
+      } else {
+        missingNonKraken.push(sym);
+      }
+    }
+    return missingNonKraken.length > 0 ? { ...out, ...getDemoQuotes(missingNonKraken) } : out;
+  }, [quotes, symbolsToTrack, state.settings.dataMode, state.cachedQuotes, settledModeKey, modeKey]);
 
   const isQuotesLoading =
     quotesLoading || (state.settings.dataMode !== 'demo' && settledQuotesKey !== quotesFetchKey);
 
-  const storageIssue: DataIssue | null = storagePersistent
-    ? null
-    : {
+  const storageIssue: DataIssue | null = !storagePersistent
+    ? {
         severity: 'warning',
         source: 'storage',
         title: 'Browser storage is unavailable',
         message: 'Running in a temporary in-memory session because localStorage is restricted.',
         hint: 'Your watchlist and settings changes will not persist after reload unless you export a JSON backup.',
-      };
+      }
+    : storageWriteFailed
+      ? {
+          severity: 'warning',
+          source: 'storage',
+          title: 'Browser storage quota exceeded',
+          message: 'Recent watchlist or settings changes could not be saved to localStorage.',
+          hint: 'Export a JSON backup in Settings or free site storage in your browser.',
+        }
+      : null;
 
   return {
     state,
