@@ -3,5 +3,5 @@ main = "src/index.ts"
 compatibility_date = "2026-01-01"
 
 [vars]
-# Comma-separated list of allowed origins, or "*" for open access (recommended to restrict to your GitHub Pages origin, e.g. "https://<user>.github.io").
-ALLOWED_ORIGINS = "*"
+# Comma-separated list of allowed origins (GitHub Pages + local dev/preview).
+ALLOWED_ORIGINS = "https://gueladjo.github.io,http://127.0.0.1:4173,http://localhost:5173"
