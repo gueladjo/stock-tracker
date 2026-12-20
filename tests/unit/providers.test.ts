@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { loadChart, loadQuotes, searchAssets } from '@/data/marketService';
+import { loadChart, loadQuotes, searchAssets, searchLocalAssets } from '@/data/marketService';
 import { DEMO_NOW_MS, getDemoChart, getDemoQuote } from '@/data/providers/demo';
 import { fetchKrakenChart, fetchKrakenQuotes } from '@/data/providers/kraken';
 import { checkWorkerHealth, fetchWorkerQuotes } from '@/data/providers/worker';
@@ -230,19 +230,105 @@ describe('market data providers and orchestrator', () => {
     expect(fallbackChart.series.points.length).toBeGreaterThan(10);
   });
 
-  it('allows searching arbitrary custom symbols offline and reports remote search failures', async () => {
+  it('allows searching arbitrary custom symbols offline, suppresses company-name fabrication, and reports remote search failures', async () => {
     const res = await searchAssets('ORCL', defaultSettings());
-    expect(res.results.some((r) => r.symbol === 'ORCL')).toBe(true);
+    expect(res.results.some((r) => r.symbol === 'ORCL' && r.isCustomFallback)).toBe(true);
     expect(res.remoteError).toBeUndefined();
 
-    const rateLimitedFetch: typeof fetch = async () =>
-      mockJsonResponse({ error: 'Upstream Yahoo Finance search failed', code: 'UPSTREAM_ERROR' }, 502);
+    // Whole-word company name queries must not synthesize fake equities beside verified catalog hits
+    const localApple = searchLocalAssets('apple');
+    expect(localApple.map((r) => r.symbol)).toEqual(['AAPL']);
+    expect(searchLocalAssets('tesla').map((r) => r.symbol)).toEqual(['TSLA']);
+
+    // Worker mode search returns verified local + remote matches only (no fake APPLE)
     const workerSettings = {
       ...defaultSettings('https://proxy.example.workers.dev'),
       dataMode: 'worker' as const,
     };
+    const appleSearchFetch: typeof fetch = async () =>
+      mockJsonResponse({
+        results: [
+          {
+            symbol: 'AAPL',
+            name: 'Apple Inc.',
+            exchange: 'NMS',
+            assetClass: 'equity',
+            currency: 'USD',
+            supports24h: true,
+          },
+          {
+            symbol: 'APLE',
+            name: 'Apple Hospitality REIT, Inc.',
+            exchange: 'NYQ',
+            assetClass: 'equity',
+            currency: 'USD',
+            supports24h: true,
+          },
+        ],
+      });
+    const liveApple = await searchAssets('apple', workerSettings, appleSearchFetch);
+    expect(liveApple.results.map((r) => r.symbol)).toEqual(['AAPL', 'APLE']);
+    expect(liveApple.results.some((r) => r.symbol === 'APPLE')).toBe(false);
+
+    // Unmatched multiword query returns empty results cleanly
+    const emptySearchFetch: typeof fetch = async () => mockJsonResponse({ results: [] });
+    const unmatched = await searchAssets('nonexistent company', workerSettings, emptySearchFetch);
+    expect(unmatched.results).toEqual([]);
+    expect(unmatched.remoteError).toBeUndefined();
+
+    const rateLimitedFetch: typeof fetch = async () =>
+      mockJsonResponse({ error: 'Upstream Yahoo Finance search failed', code: 'UPSTREAM_ERROR' }, 502);
     const degraded = await searchAssets('META', workerSettings, rateLimitedFetch);
     expect(degraded.results[0]?.symbol).toBe('META');
     expect(degraded.remoteError).toContain('HTTP 502');
+
+    // Degraded remote search keeps custom fallback strictly at the end for unknown single-word tickers
+    const degradedCustom = await searchAssets('ORCL', workerSettings, rateLimitedFetch);
+    expect(degradedCustom.results[degradedCustom.results.length - 1]?.symbol).toBe('ORCL');
+    expect(degradedCustom.results[degradedCustom.results.length - 1]?.isCustomFallback).toBe(true);
+  });
+
+  it('never fabricates synthetic demo quotes or charts for unknown symbols in live Worker mode', async () => {
+    const workerSettings = {
+      ...defaultSettings('https://proxy.example.workers.dev'),
+      dataMode: 'worker' as const,
+    };
+
+    // Partial response: Worker is healthy, returns META, omits bogus APPLE
+    const partialFetch: typeof fetch = async () =>
+      mockJsonResponse({
+        quotes: [
+          {
+            symbol: 'META',
+            name: 'Meta Platforms Inc',
+            exchange: 'NASDAQ',
+            currency: 'USD',
+            assetClass: 'equity',
+            supports24h: true,
+            regularPrice: 712.46,
+            regularTime: DEMO_NOW_MS,
+            previousClose: 703.8,
+          },
+        ],
+      });
+    const partial = await loadQuotes(['APPLE', 'META'], workerSettings, partialFetch);
+    expect(partial.quotes.META?.source).toBe('worker');
+    expect(partial.quotes.APPLE).toBeUndefined();
+    expect(partial.unavailableSymbols).toEqual(['APPLE']);
+    expect(partial.issue?.severity).toBe('warning');
+
+    // Empty response for a single unknown non-catalog symbol reports NOT_FOUND without demo synthesis
+    const emptyFetch: typeof fetch = async () => mockJsonResponse({ quotes: [] });
+    const notFoundQuote = await loadQuotes(['APPLE'], workerSettings, emptyFetch);
+    expect(notFoundQuote.quotes.APPLE).toBeUndefined();
+    expect(notFoundQuote.unavailableSymbols).toEqual(['APPLE']);
+    expect(notFoundQuote.issue?.code).toBe('NOT_FOUND');
+
+    // 404 chart for unknown symbol returns empty series instead of a synthetic demo chart
+    const notFoundChartFetch: typeof fetch = async () =>
+      mockJsonResponse({ error: 'Symbol APPLE not found', code: 'NOT_FOUND' }, 404);
+    const notFoundChart = await loadChart('APPLE', '1D', workerSettings, notFoundChartFetch);
+    expect(notFoundChart.series.points).toEqual([]);
+    expect(notFoundChart.issue?.code).toBe('NOT_FOUND');
   });
 });

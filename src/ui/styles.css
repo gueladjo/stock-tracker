@@ -405,6 +405,35 @@ button {
   flex-shrink: 0;
 }
 
+.search-option--custom {
+  border-top: 1px dashed var(--border-subtle);
+  margin-top: 2px;
+  padding-top: 4px;
+}
+
+.search-option__tag--custom {
+  border: 1px dashed var(--border-strong);
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.search-status-row,
+.search-empty-row {
+  padding: 10px 10px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+
+.search-status-row {
+  border-top: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+}
+
+.search-status-row:first-child {
+  border-top: none;
+}
+
 .search-remote-note {
   margin-top: 4px;
   padding: 7px 10px;
@@ -715,6 +744,7 @@ button {
 .hero__delta-group {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -747,10 +777,69 @@ button {
   color: var(--color-down);
 }
 
+.pct-pill--skeleton {
+  background: var(--bg-surface-hover);
+  color: var(--text-muted);
+  min-width: 48px;
+  justify-content: center;
+  animation: pulse-soft 1.4s ease-in-out infinite;
+}
+
+@keyframes pulse-soft {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pct-pill--skeleton {
+    animation: none;
+  }
+}
+
 .hero__delta-text {
   font-size: 15px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
+}
+
+.hero__baseline {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.quote-state-card {
+  padding: 28px 24px;
+  border-radius: 16px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.quote-state-card__title {
+  margin: 0 0 8px;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.quote-state-card__desc {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  max-width: 58ch;
+}
+
+.quote-state-card__actions {
+  margin-top: 18px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .hero__session-meta {
@@ -1277,6 +1366,15 @@ button {
 
 .ticker-row__sym {
   font-weight: 600;
+}
+
+.ticker-row__loading {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.ticker-row__price--unavailable {
+  color: var(--text-muted);
 }
 
 .ticker-row__edit-controls {

@@ -264,4 +264,33 @@ describe('Cloudflare Worker proxy', () => {
     expect(body.code).toBe('UPSTREAM_ERROR');
     expect(body.detail).toContain('429');
   });
+
+  it('distinguishes unknown symbols (404 / empty quotes) from upstream 502 outages', async () => {
+    const notFoundFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.startsWith('https://fc.yahoo.com')) return new Response('', { status: 500 });
+      return jsonRes(
+        { chart: { result: null, error: { code: 'Not Found', description: 'No data found for APPLE' } } },
+        404,
+      );
+    };
+
+    const quoteRes = await handleWorkerRequest(
+      new Request('https://worker.test/api/quotes?symbols=APPLE'),
+      { ALLOWED_ORIGINS: '*' },
+      notFoundFetch,
+    );
+    expect(quoteRes.status).toBe(200);
+    const quoteBody = (await quoteRes.json()) as { quotes: unknown[] };
+    expect(quoteBody.quotes).toEqual([]);
+
+    const chartRes = await handleWorkerRequest(
+      new Request('https://worker.test/api/chart?symbol=APPLE&range=1D'),
+      { ALLOWED_ORIGINS: '*' },
+      notFoundFetch,
+    );
+    expect(chartRes.status).toBe(404);
+    const chartBody = (await chartRes.json()) as { code: string };
+    expect(chartBody.code).toBe('NOT_FOUND');
+  });
 });

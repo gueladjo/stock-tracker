@@ -123,7 +123,7 @@ export async function handleWorkerRequest(
         );
       }
       const outcome = await fetchYahooQuotes(symbols, fetchFn);
-      if (outcome.quotes.length === 0 && outcome.upstreamError) {
+      if (outcome.quotes.length === 0 && outcome.upstreamError && !outcome.notFound) {
         return jsonResponse(
           {
             error: 'Upstream Yahoo Finance quotes failed',
@@ -156,10 +156,11 @@ export async function handleWorkerRequest(
       }
       const outcome = await fetchYahooChart(symbol, rangeParam, fetchFn);
       if (!outcome.chart) {
-        const isUpstream = Boolean(outcome.upstreamError && outcome.upstreamError.includes('HTTP'));
+        const isUpstream =
+          !outcome.notFound && Boolean(outcome.upstreamError && outcome.upstreamError.includes('HTTP'));
         return jsonResponse(
           {
-            error: `Chart unavailable for ${symbol}`,
+            error: outcome.notFound ? `Symbol ${symbol} not found` : `Chart unavailable for ${symbol}`,
             code: isUpstream ? 'UPSTREAM_ERROR' : 'NOT_FOUND',
             detail: outcome.upstreamError,
           },

@@ -23,16 +23,25 @@ StockTracker 24h adapts the clean, high-contrast visual structure of Google Fina
   to red (`Worker Error`) or amber (`Worker Degraded`), and a prominent `role="alert"` callout banner
   below the top bar explains the failure, shows a concrete fix hint (such as the exact `ALLOWED_ORIGINS`
   value for the current browser origin), and provides **Retry**, **Settings**, and **Use Demo** buttons.
-- Search evaluates built-in catalog and custom-ticker matches synchronously so pressing `Enter`
-  immediately resolves the current query without racing debounced Worker `/api/search` requests. If
-  remote search fails (e.g., HTTP `502`), local suggestions stay available with an inline status note.
+- Search evaluates built-in catalog matches synchronously (supporting multiword token matching) so
+  pressing `Enter` immediately resolves the current query without racing debounced Worker
+  `/api/search` requests. Whole-word company-name queries (e.g., `"apple"`, `"tesla"`) never
+  synthesize fake US equities beside verified matches; offline/degraded custom-ticker fallbacks are
+  placed at the end and explicitly badged `Custom ticker`. While Worker search is in flight or when a
+  query (including unmatched multiword queries) returns zero matches, the dropdown renders explicit
+  `Searching live symbols…` / `No matching symbols…` feedback instead of closing silently. If remote
+  search fails (e.g., HTTP `502`), local suggestions stay available with an inline status note.
 
 ### Hero 24h quote (`HeroQuote.tsx`)
 
 - Asset monogram badge, full name, `EXCHANGE: SYMBOL`, asset-class tag (`US Equity · 23/5`,
   `Crypto · 24/7`, etc.), and `✓ Following` / `+ Follow` pill button.
-- **Headline row**: Large tabular `livePrice` + currency + green/red percentage pill + signed 24h
-  delta.
+- **Headline row**: Large tabular `livePrice` + currency + green/red percentage pill + signed delta
+  formatted to match the asset's price precision (e.g., 4 decimals for sub-$1 crypto) + explicit
+  baseline label (`vs prev close (…)`, `vs 24h ref (…)`, or `vs UTC open (…)`).
+- **Unknown symbol state (Worker mode)**: When a directly navigated or custom symbol returns no live
+  quote in Worker mode, the main workspace renders a loading or explicit `No live quote found` card
+  with search/retry recovery actions instead of synthetic sample prices.
 - **Session status line**: Colored session badge (`Overnight · 23/5`, `Pre-market`, `Regular hours`,
   `After-hours`, `24/7 Live`, or `Market closed`), venue label, formatted timestamp (ET or Local), and
   source badge (`Sample data`, `Kraken Live`, `Live Feed`, or `Cached`).
@@ -52,8 +61,9 @@ StockTracker 24h adapts the clean, high-contrast visual structure of Google Fina
     endpoint dot.
 - Switching to a different symbol or range displays a loading state while a slow upstream chart is
   in flight instead of rendering the previous asset's SVG under the new heading.
-- Horizontal dotted reference close line on `1D` aligns with the active quote's baseline (`Prev close`
-  or `UTC open` for Kraken) so headline and 1D chart direction never disagree.
+- Horizontal dotted reference close line on `1D` aligns with the active quote's baseline (`Prev close`,
+  `24h ref` for non-Kraken crypto, or `UTC open` for Kraken) so headline and 1D chart direction never
+  disagree.
 - Pointer hover and touch scrub snap to the nearest data point, showing a vertical crosshair and
   clamped floating tooltip (`price · delta · time · session`).
 
@@ -64,7 +74,9 @@ StockTracker 24h adapts the clean, high-contrast visual structure of Google Fina
   (`↓`), and remove (`×`) controls.
 - **`Related` tab**: Lists curated peer symbols for the active asset (e.g., `META` → `AMZN`, `MSFT`,
   `NVDA`, `AAPL`, `GOOGL`, `TSLA`) plus category filter chips (`Related`, `US 23/5`, `ETFs`, `Crypto`,
-  `Commodities`, `FX`, `Indices`) and one-click `+` / `✓` follow buttons.
+  `Commodities`, `FX`, `Indices`) and one-click `+` / `✓` follow buttons. Switching to any category
+  filter automatically tracks and fetches quotes for all visible items in that category, displaying a
+  `Loading…` placeholder while quotes are in flight and `—` if unavailable.
 
 ## Theming & typography
 

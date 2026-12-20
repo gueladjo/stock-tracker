@@ -24,7 +24,11 @@ automatically.
 `resolveQuote()` (`src/domain/pricing.ts`) normalizes raw provider fields into a canonical `Quote`:
 
 1. **Crypto (`assetClass === 'crypto'`)**: `livePrice = regularPrice`, `activeSession = 'continuous'`,
-   and `liveChange` reflects 24h change against `previousClose` (24h open).
+   and `liveChange` reflects 24h change against `previousClose` (24h reference baseline). When an
+   upstream crypto feed (such as Yahoo `v7`) reports a rolling 24h `regularChange` whose baseline
+   differs from the UTC day open (`open`), `resolveQuote()` aligns `previousClose` to
+   `regularPrice - regularChange` while preserving `open` (`Day open (UTC)`) so headline delta,
+   stats (`24h ref`), and the `1D` chart dotted reference line always agree mathematically.
 2. **US Equities & ETFs**: evaluates all positive finite prices among `regularPrice`, `preMarketPrice`,
    `postMarketPrice`, and `overnightPrice` with their timestamps. The candidate with the **newest
    timestamp** wins `livePrice` and `activeSession` (tie-break priority: `overnight > post > pre >
@@ -70,10 +74,12 @@ Implemented in `src/data/providers/kraken.ts`.
 Client in `src/data/providers/worker.ts`; proxy implementation in `worker/src/index.ts` and
 `worker/src/yahoo.ts`.
 
-If a worker call fails or times out, `marketService.ts` returns deterministic fallback data alongside
-a structured visual `DataIssue` alert (`role="alert"`) and flips the top-bar status chip from green to
-red/amber with **Retry**, **Settings**, and **Use Demo** actions rather than crashing or silently
-misleading the user.
+If a worker call fails or times out, `marketService.ts` preserves cached live quotes and falls back
+to deterministic catalog data alongside a structured visual `DataIssue` alert (`role="alert"`) and
+flips the top-bar status chip from green to red/amber with **Retry**, **Settings**, and **Use Demo**
+actions. When the Worker is healthy and omits an unknown/unlisted symbol (or `/api/chart` returns
+HTTP `404 NOT_FOUND`), `marketService.ts` never fabricates synthetic demo prices—it marks the symbol
+unavailable so the UI renders an explicit "No live quote found" state.
 
 ## Cloudflare Worker proxy
 
@@ -98,8 +104,9 @@ Massive/Polygon, and Twelve Data REST endpoints) blocks direct browser requests 
    back automatically to `query1.finance.yahoo.com/v8/finance/chart/{symbol}?range=1d&interval=5m&includePrePost=true`,
    classifying any newer extended tick by US Eastern Time (`pre`, `post`, or `overnight`) rather than
    hardcoding after-hours. On weekends / closed windows, `resolveQuote()` sets `activeSession: 'closed'`
-   while preserving the last trade's price and session label. If all upstream requests fail,
-   `/api/quotes` returns HTTP `502` with `{ code: 'UPSTREAM_ERROR', detail }` instead of a silent empty `200`.
+   while preserving the last trade's price and session label. When Yahoo reports HTTP `404` / `Not Found`
+   for unknown symbols, `/api/quotes` returns `200 { quotes: [] }` and `/api/chart` returns HTTP `404`
+   (`code: 'NOT_FOUND'`); upstream outages/rate limits return HTTP `502` (`code: 'UPSTREAM_ERROR'`).
 2. **Charts**: Queries `v8/finance/chart/{symbol}` with `includePrePost=true` on `1D`/`5D`. On `1D`
    equity/ETF charts, if the quote endpoint reports a newer `overnightPrice` timestamp than the last
    chart bar, that overnight tick is appended to the series so the 24h chart plots overnight action.

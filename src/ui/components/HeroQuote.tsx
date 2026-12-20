@@ -31,6 +31,20 @@ export function HeroQuote({ quote, isFollowing, timezoneMode, onToggleFollow }: 
   const isExtendedHeadline =
     quote.activeSession === 'overnight' || quote.activeSession === 'post' || quote.activeSession === 'pre';
 
+  const baselinePriceText = formatPrice(quote.previousClose, quote.assetClass);
+  const baselineLabel =
+    quote.source === 'kraken'
+      ? `vs UTC open (${baselinePriceText})`
+      : quote.assetClass === 'crypto'
+        ? `vs 24h ref (${baselinePriceText})`
+        : `vs prev close (${baselinePriceText})`;
+  const baselineTooltip =
+    quote.source === 'kraken'
+      ? `Headline change is measured from 00:00 UTC open (${baselinePriceText} ${quote.currency})`
+      : quote.assetClass === 'crypto'
+        ? `Headline change is measured from the 24h reference baseline (${baselinePriceText} ${quote.currency})`
+        : `Headline change is measured from the previous regular close (${baselinePriceText} ${quote.currency})`;
+
   const handleFollow = () => {
     onToggleFollow({
       symbol: quote.symbol,
@@ -90,15 +104,21 @@ export function HeroQuote({ quote, isFollowing, timezoneMode, onToggleFollow }: 
             <span aria-hidden="true">{isUp ? '↑' : '↓'}</span>
             {formatPercent(quote.liveChangePercent)}
           </span>
-          <span className={`hero__delta-text ${isUp ? 'text-up' : 'text-down'}`}>
-            {formatSignedChange(quote.liveChange, quote.assetClass)}{' '}
+          <span
+            className={`hero__delta-text ${isUp ? 'text-up' : 'text-down'}`}
+            data-testid="hero-live-delta"
+          >
+            {formatSignedChange(quote.liveChange, quote.assetClass, quote.livePrice)}{' '}
             {quote.source === 'kraken'
-              ? 'today (UTC)'
+              ? 'today'
               : quote.assetClass === 'crypto'
                 ? '24h'
                 : isExtendedHeadline
                   ? '24h'
                   : 'today'}
+          </span>
+          <span className="hero__baseline" data-testid="hero-baseline" title={baselineTooltip}>
+            {baselineLabel}
           </span>
         </div>
       </div>
@@ -133,7 +153,7 @@ export function HeroQuote({ quote, isFollowing, timezoneMode, onToggleFollow }: 
               {formatPrice(quote.regularPrice, quote.assetClass)} {quote.currency}
             </span>
             <span className={`session-chip__delta ${regUp ? 'text-up' : 'text-down'}`}>
-              {formatSignedChange(quote.regularChange, quote.assetClass)} (
+              {formatSignedChange(quote.regularChange, quote.assetClass, quote.regularPrice)} (
               {formatPercent(quote.regularChangePercent, { signed: true })})
             </span>
           </div>
@@ -146,7 +166,10 @@ export function HeroQuote({ quote, isFollowing, timezoneMode, onToggleFollow }: 
           )}
 
           {quote.postMarketPrice !== undefined && (
-            <div className="session-chip">
+            <div
+              className="session-chip"
+              title={`After-hours delta vs regular close (${formatPrice(quote.regularPrice, quote.assetClass)})`}
+            >
               <span className="session-chip__label">After-hours</span>
               <span className="session-chip__val">
                 {formatPrice(quote.postMarketPrice, quote.assetClass)}
@@ -162,7 +185,10 @@ export function HeroQuote({ quote, isFollowing, timezoneMode, onToggleFollow }: 
           )}
 
           {quote.overnightPrice !== undefined && (
-            <div className="session-chip session-chip--overnight">
+            <div
+              className="session-chip session-chip--overnight"
+              title={`Overnight delta vs regular close (${formatPrice(quote.regularPrice, quote.assetClass)})`}
+            >
               <span className="session-chip__label">Overnight 23/5</span>
               <span className="session-chip__val">{formatPrice(quote.overnightPrice, quote.assetClass)}</span>
               {quote.overnightChangePercent !== undefined && (

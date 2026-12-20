@@ -1,21 +1,24 @@
 import { useMemo, useState } from 'react';
-import { getRelatedSymbols, lookupCatalogItem, TRADABLES_CATALOG } from '@/domain/catalog';
+import { getCatalogByAssetClass, getRelatedSymbols, lookupCatalogItem } from '@/domain/catalog';
 import { formatPercent, formatPrice } from '@/domain/format';
 import type { AssetClass, Quote, TradableInfo, WatchlistItem } from '@/domain/types';
+
+export type DiscoverFilter = 'related' | AssetClass;
 
 interface WatchlistPanelProps {
   watchlist: readonly WatchlistItem[];
   selectedSymbol: string;
   quotes: Record<string, Quote>;
+  quotesLoading?: boolean;
   activeTab: 'following' | 'related';
+  discoverFilter: DiscoverFilter;
   onTabChange: (tab: 'following' | 'related') => void;
+  onDiscoverFilterChange: (filter: DiscoverFilter) => void;
   onSelectSymbol: (symbol: string) => void;
   onToggleFollow: (info: TradableInfo) => void;
   onReorder: (symbol: string, direction: 'up' | 'down') => void;
   onRequestAdd: () => void;
 }
-
-type DiscoverFilter = 'related' | AssetClass;
 
 const DISCOVER_FILTERS: readonly { id: DiscoverFilter; label: string }[] = [
   { id: 'related', label: 'Related' },
@@ -31,15 +34,17 @@ export function WatchlistPanel({
   watchlist,
   selectedSymbol,
   quotes,
+  quotesLoading = false,
   activeTab,
+  discoverFilter,
   onTabChange,
+  onDiscoverFilterChange,
   onSelectSymbol,
   onToggleFollow,
   onReorder,
   onRequestAdd,
 }: WatchlistPanelProps) {
   const [editMode, setEditMode] = useState(false);
-  const [discoverFilter, setDiscoverFilter] = useState<DiscoverFilter>('related');
 
   const followedSet = useMemo(() => new Set(watchlist.map((w) => w.symbol)), [watchlist]);
 
@@ -48,7 +53,7 @@ export function WatchlistPanel({
       const syms = getRelatedSymbols(selectedSymbol);
       return syms.map((s) => lookupCatalogItem(s)).filter((item): item is TradableInfo => item !== undefined);
     }
-    return TRADABLES_CATALOG.filter((item) => item.assetClass === discoverFilter).slice(0, 10);
+    return getCatalogByAssetClass(discoverFilter, 10);
   }, [discoverFilter, selectedSymbol]);
 
   const renderSessionTag = (quote: Quote | undefined) => {
@@ -138,20 +143,33 @@ export function WatchlistPanel({
                           <span className="dot-sep" aria-hidden="true">
                             ·
                           </span>
-                          <span className="ticker-row__price">
-                            {quote
-                              ? `${formatPrice(quote.livePrice, item.assetClass)} ${quote.currency}`
-                              : '—'}
-                          </span>
+                          {quote ? (
+                            <span className="ticker-row__price">
+                              {formatPrice(quote.livePrice, item.assetClass)} {quote.currency}
+                            </span>
+                          ) : quotesLoading ? (
+                            <span className="ticker-row__loading" data-testid="ticker-loading">
+                              Loading…
+                            </span>
+                          ) : (
+                            <span className="ticker-row__price ticker-row__price--unavailable">—</span>
+                          )}
                         </div>
                       </div>
 
-                      {!editMode && quote && (
-                        <span className={`pct-pill pct-pill--sm ${isUp ? 'pct-pill--up' : 'pct-pill--down'}`}>
-                          <span aria-hidden="true">{isUp ? '↑' : '↓'}</span>
-                          {formatPercent(quote.liveChangePercent)}
-                        </span>
-                      )}
+                      {!editMode &&
+                        (quote ? (
+                          <span
+                            className={`pct-pill pct-pill--sm ${isUp ? 'pct-pill--up' : 'pct-pill--down'}`}
+                          >
+                            <span aria-hidden="true">{isUp ? '↑' : '↓'}</span>
+                            {formatPercent(quote.liveChangePercent)}
+                          </span>
+                        ) : quotesLoading ? (
+                          <span className="pct-pill pct-pill--sm pct-pill--skeleton" aria-hidden="true">
+                            …
+                          </span>
+                        ) : null)}
                     </button>
 
                     {editMode && (
@@ -204,7 +222,7 @@ export function WatchlistPanel({
                 key={f.id}
                 type="button"
                 className={`filter-chip ${discoverFilter === f.id ? 'filter-chip--active' : ''}`}
-                onClick={() => setDiscoverFilter(f.id)}
+                onClick={() => onDiscoverFilterChange(f.id)}
               >
                 {f.label}
               </button>
@@ -234,25 +252,33 @@ export function WatchlistPanel({
                       </div>
                       <div className="ticker-row__price-line">
                         <span className="ticker-row__sym">{item.symbol}</span>
-                        {quote && (
-                          <>
-                            <span className="dot-sep" aria-hidden="true">
-                              ·
-                            </span>
-                            <span className="ticker-row__price">
-                              {formatPrice(quote.livePrice, item.assetClass)} {quote.currency}
-                            </span>
-                          </>
+                        <span className="dot-sep" aria-hidden="true">
+                          ·
+                        </span>
+                        {quote ? (
+                          <span className="ticker-row__price">
+                            {formatPrice(quote.livePrice, item.assetClass)} {quote.currency}
+                          </span>
+                        ) : quotesLoading ? (
+                          <span className="ticker-row__loading" data-testid="ticker-loading">
+                            Loading…
+                          </span>
+                        ) : (
+                          <span className="ticker-row__price ticker-row__price--unavailable">—</span>
                         )}
                       </div>
                     </div>
 
-                    {quote && (
+                    {quote ? (
                       <span className={`pct-pill pct-pill--sm ${isUp ? 'pct-pill--up' : 'pct-pill--down'}`}>
                         <span aria-hidden="true">{isUp ? '↑' : '↓'}</span>
                         {formatPercent(quote.liveChangePercent)}
                       </span>
-                    )}
+                    ) : quotesLoading ? (
+                      <span className="pct-pill pct-pill--sm pct-pill--skeleton" aria-hidden="true">
+                        …
+                      </span>
+                    ) : null}
                   </button>
 
                   <button

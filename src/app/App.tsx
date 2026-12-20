@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { HashRouter, Navigate, Route, Routes, useNavigate, useParams } from 'react-router-dom';
 import { VALID_CUSTOM_TICKER } from '@/data/marketService';
-import { fallbackTradableInfo, normalizeSymbol } from '@/domain/catalog';
+import { fallbackTradableInfo, getCatalogByAssetClass, normalizeSymbol } from '@/domain/catalog';
 import type { BackupPayload, ThemeMode, TradableInfo } from '@/domain/types';
 import { HeroQuote } from '@/ui/components/HeroQuote';
 import { PriceChart } from '@/ui/components/PriceChart';
 import { SearchBar } from '@/ui/components/SearchBar';
 import { SettingsModal } from '@/ui/components/SettingsModal';
 import { StatsGrid } from '@/ui/components/StatsGrid';
-import { WatchlistPanel } from '@/ui/components/WatchlistPanel';
+import { WatchlistPanel, type DiscoverFilter } from '@/ui/components/WatchlistPanel';
 import { useTrackerStore, type MutateActionResult } from './useTrackerStore';
 
 type MobileTab = 'market' | 'watchlist' | 'discover';
@@ -55,14 +55,23 @@ function TrackerWorkspace() {
   const navigate = useNavigate();
   const parsedRoute = parseRouteSymbol(params.symbol);
 
-  const store = useTrackerStore(parsedRoute.symbol);
-  const { state, selectedSymbol, quotes, chart, activeRange } = store;
-  const { settings } = state;
-
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [mobileTab, setMobileTab] = useState<MobileTab>('market');
   const [watchlistTab, setWatchlistTab] = useState<WatchlistTab>('following');
+  const [discoverFilter, setDiscoverFilter] = useState<DiscoverFilter>('related');
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const extraTrackedSymbols = useMemo(
+    () =>
+      watchlistTab === 'related' && discoverFilter !== 'related'
+        ? getCatalogByAssetClass(discoverFilter, 10).map((item) => item.symbol)
+        : [],
+    [watchlistTab, discoverFilter],
+  );
+
+  const store = useTrackerStore(parsedRoute.symbol, extraTrackedSymbols);
+  const { state, selectedSymbol, quotes, chart, activeRange } = store;
+  const { settings } = state;
 
   // Recover invalid / malformed asset URLs (e.g., `/#/asset/%25`) cleanly back to a valid route.
   useEffect(() => {
@@ -250,7 +259,7 @@ function TrackerWorkspace() {
 
       <main className={`workspace workspace--mobile-${mobileTab}`}>
         <div className="workspace__main">
-          {activeQuote && (
+          {activeQuote ? (
             <>
               <HeroQuote
                 quote={activeQuote}
@@ -274,6 +283,37 @@ function TrackerWorkspace() {
 
               <StatsGrid quote={activeQuote} />
             </>
+          ) : store.quotesLoading ? (
+            <section className="quote-state-card" role="status" aria-busy="true" data-testid="quote-loading">
+              <h1 className="quote-state-card__title">Loading {selectedSymbol}…</h1>
+              <p className="quote-state-card__desc">Fetching live 24h quote and chart data.</p>
+            </section>
+          ) : (
+            <section className="quote-state-card" data-testid="quote-unavailable">
+              <h1 className="quote-state-card__title">No live quote found for {selectedSymbol}</h1>
+              <p className="quote-state-card__desc">
+                The live market feed did not return a quote for “{selectedSymbol}”. Check that the ticker
+                matches a listed symbol (for example, AAPL for Apple Inc or BTC-USD for Bitcoin) or search by
+                company name.
+              </p>
+              <div className="quote-state-card__actions">
+                <button type="button" className="primary-btn" onClick={handleRequestAdd}>
+                  Search another symbol
+                </button>
+                <button type="button" className="secondary-btn" onClick={store.refreshNow}>
+                  Retry
+                </button>
+                {state.watchlist[0] && state.watchlist[0].symbol !== selectedSymbol && (
+                  <button
+                    type="button"
+                    className="secondary-btn"
+                    onClick={() => handleSelectSymbol(state.watchlist[0]!.symbol)}
+                  >
+                    Back to {state.watchlist[0].symbol}
+                  </button>
+                )}
+              </div>
+            </section>
           )}
         </div>
 
@@ -282,8 +322,11 @@ function TrackerWorkspace() {
             watchlist={state.watchlist}
             selectedSymbol={selectedSymbol}
             quotes={quotes}
+            quotesLoading={store.quotesLoading}
             activeTab={watchlistTab}
+            discoverFilter={discoverFilter}
             onTabChange={handleWatchlistTabChange}
+            onDiscoverFilterChange={setDiscoverFilter}
             onSelectSymbol={handleSelectSymbol}
             onToggleFollow={store.toggleFollow}
             onReorder={store.reorderAsset}

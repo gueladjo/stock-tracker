@@ -234,11 +234,13 @@ async function getYahooAuth(
 export interface YahooQuotesOutcome {
   quotes: NormalizedWorkerQuote[];
   upstreamError?: string;
+  notFound?: boolean;
 }
 
 export interface YahooChartOutcome {
   chart: NormalizedWorkerChart | null;
   upstreamError?: string;
+  notFound?: boolean;
 }
 
 export interface YahooSearchOutcome {
@@ -295,13 +297,16 @@ async function fetchQuoteFromChartFallback(
   symbol: string,
   fetchFn: typeof fetch,
   nowMs: number,
-): Promise<{ quote: NormalizedWorkerQuote | null; error?: string }> {
+): Promise<{ quote: NormalizedWorkerQuote | null; error?: string; notFound?: boolean }> {
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=1d&interval=5m&includePrePost=true`;
   let res: Response;
   try {
     res = await fetchFn(url, { headers: { 'User-Agent': YAHOO_UA } });
   } catch (err) {
     return { quote: null, error: err instanceof Error ? err.message : 'Upstream network error' };
+  }
+  if (res.status === 404) {
+    return { quote: null, notFound: true, error: `Symbol ${symbol} not found on Yahoo Finance` };
   }
   if (!res.ok) {
     return { quote: null, error: `Yahoo Finance returned HTTP ${res.status}` };
@@ -317,14 +322,16 @@ async function fetchQuoteFromChartFallback(
     };
   };
   if (body.chart?.error) {
+    const code = (body.chart.error.code ?? '').toLowerCase();
     return {
       quote: null,
+      notFound: code === 'not found',
       error: body.chart.error.description ?? body.chart.error.code ?? 'Yahoo chart error',
     };
   }
   const first = body.chart?.result?.[0];
   const meta = first?.meta;
-  if (!meta) return { quote: null, error: `No Yahoo quote data returned for ${symbol}` };
+  if (!meta) return { quote: null, notFound: true, error: `No Yahoo quote data returned for ${symbol}` };
 
   const regularPrice = num(meta.regularMarketPrice);
   if (regularPrice === undefined || regularPrice <= 0) {
@@ -461,8 +468,12 @@ export async function fetchYahooQuotes(
   const settled = await Promise.all(unique.map((sym) => fetchQuoteFromChartFallback(sym, fetchFn, nowMs)));
   const quotes = settled.map((r) => r.quote).filter((item): item is NormalizedWorkerQuote => item !== null);
   const firstFallbackError = settled.find((r) => r.error)?.error;
+  const allNotFound = settled.length > 0 && settled.every((r) => r.notFound === true);
 
   if (quotes.length === 0) {
+    if (allNotFound) {
+      return { quotes: [], notFound: true };
+    }
     return {
       quotes: [],
       upstreamError: firstFallbackError ?? lastError ?? 'Yahoo Finance returned no quote data',
@@ -498,6 +509,20 @@ export async function fetchYahooChart(
   } catch (err) {
     return { chart: null, upstreamError: err instanceof Error ? err.message : 'Upstream network error' };
   }
+  if (res.status === 404) {
+    let detail: string | undefined;
+    try {
+      const errBody = (await res.json()) as { chart?: { error?: { description?: string } } };
+      detail = errBody.chart?.error?.description;
+    } catch {
+      // ignore non-JSON 404 body
+    }
+    return {
+      chart: null,
+      notFound: true,
+      upstreamError: detail ?? `Symbol ${sym} not found on Yahoo Finance`,
+    };
+  }
   if (!res.ok) {
     return { chart: null, upstreamError: `Yahoo Finance chart returned HTTP ${res.status}` };
   }
@@ -513,13 +538,15 @@ export async function fetchYahooChart(
     };
   };
   if (body.chart?.error) {
+    const code = (body.chart.error.code ?? '').toLowerCase();
     return {
       chart: null,
+      notFound: code === 'not found',
       upstreamError: body.chart.error.description ?? body.chart.error.code ?? 'Yahoo chart error',
     };
   }
   const first = body.chart?.result?.[0];
-  if (!first) return { chart: null, upstreamError: `No chart data returned for ${sym}` };
+  if (!first) return { chart: null, notFound: true, upstreamError: `No chart data returned for ${sym}` };
 
   const meta = first.meta ?? {};
   const assetClass = mapYahooAssetClass(

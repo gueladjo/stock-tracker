@@ -17,13 +17,13 @@ export function StatsGrid({ quote }: StatsGridProps) {
 
   const cells: StatCell[] = [
     {
-      label: isKraken ? 'Open (UTC)' : isCrypto ? '24h Open' : 'Open',
+      label: isKraken ? 'Open (UTC)' : isCrypto ? 'Day open (UTC)' : 'Open',
       value: formatPrice(quote.open, quote.assetClass),
     },
     { label: isCrypto ? '24h High' : 'High', value: formatPrice(quote.dayHigh, quote.assetClass) },
     { label: isCrypto ? '24h Low' : 'Low', value: formatPrice(quote.dayLow, quote.assetClass) },
     {
-      label: isKraken ? 'UTC open' : 'Prev close',
+      label: isKraken ? 'UTC open' : isCrypto ? '24h ref' : 'Prev close',
       value: formatPrice(quote.previousClose, quote.assetClass),
     },
     { label: 'Mkt cap', value: formatCompactNumber(quote.marketCap) },

@@ -23,13 +23,21 @@ export function formatPrice(price: number | undefined, assetClass: AssetClass = 
   });
 }
 
-export function formatSignedChange(change: number | undefined, assetClass: AssetClass = 'equity'): string {
+export function formatSignedChange(
+  change: number | undefined,
+  assetClass: AssetClass = 'equity',
+  referencePrice?: number,
+): string {
   if (change === undefined || !Number.isFinite(change)) return '—';
-  const decimals = priceDecimals(Math.abs(change) < 1 ? 1 : Math.abs(change), assetClass);
+  const decimals =
+    referencePrice !== undefined && Number.isFinite(referencePrice) && referencePrice > 0
+      ? priceDecimals(referencePrice, assetClass)
+      : priceDecimals(Math.abs(change) < 1 ? 1 : Math.abs(change), assetClass);
   const absFormatted = Math.abs(change).toLocaleString('en-US', {
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
   });
+  if (Number(absFormatted.replace(/,/g, '')) === 0) return absFormatted;
   if (change > 0) return `+${absFormatted}`;
   if (change < 0) return `-${absFormatted}`;
   return absFormatted;

@@ -356,4 +356,244 @@ test.describe('StockTracker 24h production build', () => {
     await expect(page.getByRole('heading', { name: 'Meta Platforms Inc' })).toBeVisible();
     await expect(page.getByTestId('data-issue-banner')).toContainText('Browser storage is unavailable');
   });
+
+  test('fixes live QA findings: XRP 24h baseline & precision, apple/multiword search, unknown symbol state, and Related Crypto fetching', async ({
+    page,
+    isMobile,
+  }) => {
+    const mockWorker = 'https://live-qa.example.workers.dev';
+    const tsNow = Date.parse('2026-12-20T17:52:00Z');
+
+    await page.route(`${mockWorker}/**`, async (route) => {
+      const url = new URL(route.request().url());
+      const cors = { 'Access-Control-Allow-Origin': '*' };
+
+      if (url.pathname === '/api/search') {
+        const q = (url.searchParams.get('q') ?? '').trim().toLowerCase();
+        if (q === 'apple') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            headers: cors,
+            body: JSON.stringify({
+              results: [
+                {
+                  symbol: 'AAPL',
+                  name: 'Apple Inc.',
+                  exchange: 'NMS',
+                  assetClass: 'equity',
+                  currency: 'USD',
+                  supports24h: true,
+                },
+                {
+                  symbol: 'APLE',
+                  name: 'Apple Hospitality REIT, Inc.',
+                  exchange: 'NYQ',
+                  assetClass: 'equity',
+                  currency: 'USD',
+                  supports24h: true,
+                },
+              ],
+            }),
+          });
+          return;
+        }
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          headers: cors,
+          body: JSON.stringify({ results: [] }),
+        });
+        return;
+      }
+
+      if (url.pathname === '/api/quotes') {
+        const syms = (url.searchParams.get('symbols') ?? '').split(',').filter(Boolean);
+        if (syms.includes('XRP-USD') || syms.includes('DOGE-USD')) {
+          await new Promise((r) => setTimeout(r, 180));
+        }
+        const catalog: Record<string, Record<string, unknown>> = {
+          META: {
+            symbol: 'META',
+            name: 'Meta Platforms Inc',
+            exchange: 'NASDAQ',
+            currency: 'USD',
+            assetClass: 'equity',
+            supports24h: true,
+            regularPrice: 712.46,
+            regularTime: tsNow,
+            previousClose: 703.8,
+          },
+          'BTC-USD': {
+            symbol: 'BTC-USD',
+            name: 'Bitcoin USD',
+            exchange: 'CCC',
+            currency: 'USD',
+            assetClass: 'crypto',
+            supports24h: true,
+            regularPrice: 101640.5,
+            regularTime: tsNow,
+            previousClose: 98420.0,
+          },
+          'ETH-USD': {
+            symbol: 'ETH-USD',
+            name: 'Ethereum USD',
+            exchange: 'CCC',
+            currency: 'USD',
+            assetClass: 'crypto',
+            supports24h: true,
+            regularPrice: 3528.4,
+            regularTime: tsNow,
+            previousClose: 3412.0,
+          },
+          'SOL-USD': {
+            symbol: 'SOL-USD',
+            name: 'Solana USD',
+            exchange: 'CCC',
+            currency: 'USD',
+            assetClass: 'crypto',
+            supports24h: true,
+            regularPrice: 229.8,
+            regularTime: tsNow,
+            previousClose: 218.5,
+          },
+          'XRP-USD': {
+            symbol: 'XRP-USD',
+            name: 'XRP USD',
+            exchange: 'CCC',
+            currency: 'USD',
+            assetClass: 'crypto',
+            supports24h: true,
+            open: 0.7936,
+            previousClose: 0.7936,
+            regularPrice: 0.7864,
+            regularChange: -0.0056,
+            regularChangePercent: -0.70707,
+            regularTime: tsNow,
+          },
+          'DOGE-USD': {
+            symbol: 'DOGE-USD',
+            name: 'Dogecoin USD',
+            exchange: 'CCC',
+            currency: 'USD',
+            assetClass: 'crypto',
+            supports24h: true,
+            open: 0.382,
+            previousClose: 0.382,
+            regularPrice: 0.3715,
+            regularChange: -0.0105,
+            regularChangePercent: -2.7487,
+            regularTime: tsNow,
+          },
+        };
+        const quotes = syms.map((s) => catalog[s]).filter(Boolean);
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          headers: cors,
+          body: JSON.stringify({ quotes }),
+        });
+        return;
+      }
+
+      if (url.pathname === '/api/chart') {
+        const sym = url.searchParams.get('symbol') ?? '';
+        if (sym === 'XRP-USD') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            headers: cors,
+            body: JSON.stringify({
+              symbol: 'XRP-USD',
+              range: '1D',
+              currency: 'USD',
+              previousClose: 0.7936,
+              assetClass: 'crypto',
+              points: [
+                { timestamp: tsNow - 3600_000, price: 0.7936 },
+                { timestamp: tsNow, price: 0.7864 },
+              ],
+            }),
+          });
+          return;
+        }
+        if (sym === 'APPLE') {
+          await route.fulfill({
+            status: 404,
+            contentType: 'application/json',
+            headers: cors,
+            body: JSON.stringify({ error: 'Symbol APPLE not found', code: 'NOT_FOUND' }),
+          });
+          return;
+        }
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          headers: cors,
+          body: JSON.stringify({
+            symbol: sym,
+            range: '1D',
+            currency: 'USD',
+            previousClose: 703.8,
+            assetClass: 'equity',
+            points: [
+              { timestamp: tsNow - 3600_000, price: 705.0 },
+              { timestamp: tsNow, price: 712.46 },
+            ],
+          }),
+        });
+        return;
+      }
+
+      await route.fulfill({ status: 404, headers: cors });
+    });
+
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Open settings' }).click();
+    await page.getByLabel('Cloudflare Worker URL').fill(mockWorker);
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await page.keyboard.press('Escape');
+
+    // 1. Search "apple" must NOT fabricate an APPLE US equity alongside AAPL
+    const search = page.getByRole('combobox', { name: 'Search tradables' });
+    await search.click();
+    await search.fill('apple');
+    const results = page.getByTestId('search-results');
+    await expect(results).toContainText('Apple Inc');
+    await expect(results).toContainText('APLE');
+    await expect(results.locator('.search-option__sym', { hasText: /^APPLE$/ })).toHaveCount(0);
+
+    // 2. Unmatched multiword search shows explicit empty feedback instead of vanishing silently
+    await search.fill('nonexistent company');
+    await expect(page.getByTestId('search-empty')).toContainText('No matching symbols for');
+    await search.press('Escape');
+
+    // 3. Related -> Crypto shows loading hint while fetching, then populates XRP-USD & DOGE-USD without opening them
+    if (isMobile) {
+      await page.getByRole('button', { name: 'Related' }).last().click();
+    } else {
+      await page.getByRole('tab', { name: 'Related' }).click();
+    }
+    await page.getByRole('button', { name: 'Crypto', exact: true }).click();
+    const relatedList = page.getByTestId('related-list');
+    await expect(relatedList.getByTestId('ticker-loading').first()).toBeVisible();
+    await expect(relatedList).toContainText('0.7864 USD');
+    await expect(relatedList).toContainText('0.3715 USD');
+
+    // 4. Open XRP-USD -> 4-decimal delta (-0.0056), consistent 24h ref baseline (0.7920), and Day open (UTC) (0.7936)
+    await relatedList.getByText('XRP USD').click();
+    await expect(page.getByTestId('hero-live-price')).toHaveText('0.7864');
+    await expect(page.getByTestId('hero-live-delta')).toContainText('-0.0056 24h');
+    await expect(page.getByTestId('hero-baseline')).toHaveText('vs 24h ref (0.7920)');
+    await expect(page.locator('svg.chart-svg')).toContainText('24h ref 0.7920');
+    await expect(page.locator('.stats-grid')).toContainText('Day open (UTC)');
+    await expect(page.locator('.stats-grid')).toContainText('0.7936');
+    await expect(page.locator('.stats-grid')).toContainText('24h ref');
+    await expect(page.locator('.stats-grid')).toContainText('0.7920');
+
+    // 5. Navigating directly to an invalid symbol (/asset/APPLE) in Worker mode shows an unavailable state, never fake sample prices
+    await page.goto('/#/asset/APPLE');
+    await expect(page.getByTestId('quote-unavailable')).toContainText('No live quote found for APPLE');
+    await expect(page.getByTestId('hero-live-price')).toHaveCount(0);
+  });
 });

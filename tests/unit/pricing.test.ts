@@ -140,4 +140,32 @@ describe('resolveQuote headline 24h pricing', () => {
     expect(q.activeSession).toBe('closed');
     expect(q.venueLabel).toContain('Last trade: After-hours');
   });
+
+  it('aligns crypto 24h reference baseline with upstream rolling 24h change while preserving UTC day open', () => {
+    const q = resolveQuote(
+      {
+        symbol: 'XRP-USD',
+        name: 'XRP USD',
+        exchange: 'CCC',
+        currency: 'USD',
+        assetClass: 'crypto',
+        supports24h: true,
+        open: 0.7936,
+        previousClose: 0.7936,
+        regularPrice: 0.7864,
+        regularChange: -0.0056,
+        regularChangePercent: -0.70707,
+        regularTime: ovnTime,
+        source: 'worker',
+        fetchedAt: ovnTime,
+      },
+      ovnTime,
+    );
+
+    expect(q.livePrice).toBe(0.7864);
+    expect(q.liveChange).toBeCloseTo(-0.0056, 6);
+    expect(q.previousClose).toBeCloseTo(0.792, 6);
+    expect(q.livePrice - q.previousClose).toBeCloseTo(q.liveChange, 6);
+    expect(q.open).toBe(0.7936);
+  });
 });

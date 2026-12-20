@@ -393,12 +393,17 @@ export function getRelatedSymbols(symbol: string): string[] {
     .map((t) => t.symbol);
 }
 
+export function getCatalogByAssetClass(assetClass: AssetClass, limit = 10): TradableInfo[] {
+  return TRADABLES_CATALOG.filter((item) => item.assetClass === assetClass).slice(0, limit);
+}
+
 /**
  * Deterministic ranked search over the built-in catalog.
  */
 export function searchCatalog(query: string, limit = 12): TradableInfo[] {
   const q = query.trim().toUpperCase();
   if (!q) return TRADABLES_CATALOG.slice(0, limit);
+  const tokens = q.split(/\s+/).filter(Boolean);
 
   const scored: { item: TradableInfo; score: number }[] = [];
   for (const item of TRADABLES_CATALOG) {
@@ -412,6 +417,12 @@ export function searchCatalog(query: string, limit = 12): TradableInfo[] {
     else if (name.startsWith(q)) score = 50;
     else if (name.includes(q)) score = 35;
     else if (exch.includes(q)) score = 15;
+    else if (tokens.length > 1) {
+      const haystack = `${sym} ${name} ${exch}`;
+      if (tokens.every((token) => haystack.includes(token))) {
+        score = 25;
+      }
+    }
     if (score > 0) scored.push({ item, score });
   }
 

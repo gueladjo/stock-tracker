@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { searchAssets, searchLocalAssets } from '@/data/marketService';
-import { normalizeSymbol } from '@/domain/catalog';
+import {
+  searchAssets,
+  searchLocalAssets,
+  VALID_CUSTOM_TICKER,
+  type SearchResultItem,
+} from '@/data/marketService';
+import { fallbackTradableInfo, normalizeSymbol } from '@/domain/catalog';
 import { assetClassLabel } from '@/domain/sessions';
 import type { AppSettings, TradableInfo } from '@/domain/types';
 
@@ -17,7 +22,7 @@ export function SearchBar({ settings, followedSymbols, inputRef, onSelect, onTog
   const [open, setOpen] = useState(false);
   const [remoteState, setRemoteState] = useState<{
     query: string;
-    results: TradableInfo[];
+    results: SearchResultItem[];
     error?: string;
   } | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -25,13 +30,19 @@ export function SearchBar({ settings, followedSymbols, inputRef, onSelect, onTog
   const internalInputRef = useRef<HTMLInputElement | null>(null);
   const actualInputRef = inputRef ?? internalInputRef;
 
-  // Compute local catalog + custom-ticker matches synchronously so pressing Enter right after
-  // pasting/typing always resolves against the current query (never a stale debounced list).
-  const localResults = useMemo(() => searchLocalAssets(query), [query]);
+  const isWorkerSearch = settings.dataMode === 'worker' && Boolean(settings.workerUrl);
+  const trimmedQuery = query.trim();
+
+  // Compute local catalog matches synchronously so pressing Enter right after pasting/typing always
+  // resolves against the current query. In Worker mode, skip synthetic custom-ticker fallback while
+  // waiting for live search so company names (e.g., "apple") never flash fake equities beside AAPL.
+  const localResults = useMemo(
+    () => searchLocalAssets(query, { includeCustomFallback: !isWorkerSearch }),
+    [query, isWorkerSearch],
+  );
 
   useEffect(() => {
-    const trimmed = query.trim();
-    if (settings.dataMode !== 'worker' || !settings.workerUrl || !trimmed) {
+    if (!isWorkerSearch || !trimmedQuery) {
       return;
     }
 
@@ -47,9 +58,10 @@ export function SearchBar({ settings, followedSymbols, inputRef, onSelect, onTog
       cancelled = true;
       window.clearTimeout(handle);
     };
-  }, [query, settings]);
+  }, [query, trimmedQuery, isWorkerSearch, settings]);
 
-  const activeRemote = remoteState && remoteState.query === query ? remoteState : null;
+  const activeRemote = isWorkerSearch && remoteState && remoteState.query === query ? remoteState : null;
+  const isSearchingRemote = isWorkerSearch && trimmedQuery.length > 0 && activeRemote === null;
   const results = activeRemote ? activeRemote.results : localResults;
   const remoteError = activeRemote?.error;
   const boundedIndex = Math.min(activeIndex, Math.max(0, results.length - 1));
@@ -100,14 +112,22 @@ export function SearchBar({ settings, followedSymbols, inputRef, onSelect, onTog
     }
     if (e.key === 'ArrowDown') {
       e.preventDefault();
-      setActiveIndex((i) => Math.min(results.length - 1, i + 1));
+      if (results.length > 0) {
+        setActiveIndex((i) => Math.min(results.length - 1, i + 1));
+      }
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      setActiveIndex((i) => Math.max(0, i - 1));
+      if (results.length > 0) {
+        setActiveIndex((i) => Math.max(0, i - 1));
+      }
     } else if (e.key === 'Enter') {
       const normalized = normalizeSymbol(query);
       const exact = normalized ? results.find((r) => r.symbol === normalized) : undefined;
-      const target = boundedIndex === 0 && exact ? exact : (results[boundedIndex] ?? exact ?? results[0]);
+      const target =
+        (boundedIndex === 0 && exact ? exact : (results[boundedIndex] ?? exact ?? results[0])) ??
+        (isSearchingRemote && normalized && VALID_CUSTOM_TICKER.test(normalized)
+          ? fallbackTradableInfo(normalized)
+          : undefined);
       if (target) {
         e.preventDefault();
         choose(target);
@@ -117,6 +137,8 @@ export function SearchBar({ settings, followedSymbols, inputRef, onSelect, onTog
       actualInputRef.current?.blur();
     }
   };
+
+  const showDropdown = open && (trimmedQuery.length > 0 || results.length > 0 || Boolean(remoteError));
 
   return (
     <div className="search-wrap" ref={containerRef}>
@@ -130,7 +152,7 @@ export function SearchBar({ settings, followedSymbols, inputRef, onSelect, onTog
           className="search-box__input"
           placeholder="Search stocks, ETFs, crypto, FX… (press /)"
           aria-label="Search tradables"
-          aria-expanded={open}
+          aria-expanded={showDropdown}
           role="combobox"
           aria-autocomplete="list"
           value={query}
@@ -144,16 +166,17 @@ export function SearchBar({ settings, followedSymbols, inputRef, onSelect, onTog
         />
       </div>
 
-      {open && (results.length > 0 || remoteError) && (
+      {showDropdown && (
         <ul className="search-dropdown" role="listbox" data-testid="search-results">
           {results.map((item, idx) => {
             const followed = followedSymbols.has(item.symbol);
+            const isCustom = Boolean(item.isCustomFallback);
             return (
               <li
                 key={item.symbol}
                 role="option"
                 aria-selected={idx === boundedIndex}
-                className={`search-option ${idx === boundedIndex ? 'search-option--active' : ''}`}
+                className={`search-option ${isCustom ? 'search-option--custom' : ''} ${idx === boundedIndex ? 'search-option--active' : ''}`}
               >
                 <button
                   type="button"
@@ -162,25 +185,40 @@ export function SearchBar({ settings, followedSymbols, inputRef, onSelect, onTog
                   onMouseEnter={() => setActiveIndex(idx)}
                 >
                   <span className="search-option__sym">{item.symbol}</span>
-                  <span className="search-option__name">{item.name}</span>
-                  <span className="search-option__tag">
-                    {assetClassLabel(item.assetClass, item.supports24h)}
+                  <span className="search-option__name">
+                    {isCustom ? `Open custom ticker “${item.symbol}”` : item.name}
+                  </span>
+                  <span className={`search-option__tag ${isCustom ? 'search-option__tag--custom' : ''}`}>
+                    {isCustom ? 'Custom ticker' : assetClassLabel(item.assetClass, item.supports24h)}
                   </span>
                 </button>
-                <button
-                  type="button"
-                  className={`quick-follow-btn ${followed ? 'quick-follow-btn--active' : ''}`}
-                  aria-label={followed ? `Unfollow ${item.symbol}` : `Follow ${item.symbol}`}
-                  onClick={() => onToggleFollow(item)}
-                >
-                  {followed ? '✓' : '+'}
-                </button>
+                {!isCustom && (
+                  <button
+                    type="button"
+                    className={`quick-follow-btn ${followed ? 'quick-follow-btn--active' : ''}`}
+                    aria-label={followed ? `Unfollow ${item.symbol}` : `Follow ${item.symbol}`}
+                    onClick={() => onToggleFollow(item)}
+                  >
+                    {followed ? '✓' : '+'}
+                  </button>
+                )}
               </li>
             );
           })}
+          {isSearchingRemote && (
+            <li className="search-status-row" role="status" data-testid="search-loading">
+              Searching live symbols…
+            </li>
+          )}
+          {!isSearchingRemote && trimmedQuery.length > 0 && results.length === 0 && !remoteError && (
+            <li className="search-empty-row" role="status" data-testid="search-empty">
+              No matching symbols for “{trimmedQuery}”. Try a ticker (e.g. AAPL, BTC-USD) or company name.
+            </li>
+          )}
           {remoteError && (
             <li className="search-remote-note" role="status" data-testid="search-remote-warning">
-              Remote search unavailable ({remoteError}) — showing built-in catalog &amp; custom ticker.
+              Remote search unavailable ({remoteError}) — showing built-in catalog
+              {results.some((r) => r.isCustomFallback) ? ' & custom ticker.' : '.'}
             </li>
           )}
         </ul>

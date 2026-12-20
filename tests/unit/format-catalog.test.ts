@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   fallbackTradableInfo,
+  getCatalogByAssetClass,
   getRelatedSymbols,
   inferAssetClassFromSymbol,
   searchCatalog,
@@ -22,9 +23,18 @@ describe('formatters and catalog', () => {
     expect(formatPrice(undefined, 'equity')).toBe('—');
   });
 
-  it('formats signed changes, percentages, and compact numbers', () => {
-    expect(formatSignedChange(8.66, 'equity')).toBe('+8.66');
-    expect(formatSignedChange(-2.1, 'equity')).toBe('-2.10');
+  it('formats signed changes matching reference price precision, percentages, and compact numbers', () => {
+    expect(formatSignedChange(8.66, 'equity', 712.46)).toBe('+8.66');
+    expect(formatSignedChange(-2.1, 'equity', 150.0)).toBe('-2.10');
+    // Sub-$1 crypto matches 4-decimal price precision instead of rounding -0.0056 to -0.006
+    expect(formatSignedChange(-0.0056, 'crypto', 0.7864)).toBe('-0.0056');
+    expect(formatSignedChange(-0.0105, 'crypto', 0.3715)).toBe('-0.0105');
+    // High-price crypto keeps 2-decimal precision even on small moves
+    expect(formatSignedChange(0.5, 'crypto', 101640.5)).toBe('+0.50');
+    // Sub-$1 equity uses 4 decimals and never formats negative zero
+    expect(formatSignedChange(-0.0125, 'equity', 0.52)).toBe('-0.0125');
+    expect(formatSignedChange(-0.00001, 'crypto', 0.7864)).toBe('0.0000');
+
     expect(formatPercent(1.234)).toBe('1.23%');
     expect(formatPercent(-0.456, { signed: true })).toBe('-0.46%');
     expect(formatCompactNumber(1.85e12)).toBe('1.85T');
@@ -32,7 +42,7 @@ describe('formatters and catalog', () => {
     expect(formatCompactNumber(16_420_000)).toBe('16.42M');
   });
 
-  it('infers asset classes and ranks catalog searches cleanly', () => {
+  it('infers asset classes, filters categories, and ranks catalog searches cleanly', () => {
     expect(inferAssetClassFromSymbol('BTC-USD')).toBe('crypto');
     expect(inferAssetClassFromSymbol('^GSPC')).toBe('index');
     expect(inferAssetClassFromSymbol('EURUSD=X')).toBe('fx');
@@ -42,7 +52,13 @@ describe('formatters and catalog', () => {
     const results = searchCatalog('meta');
     expect(results[0]?.symbol).toBe('META');
     expect(searchCatalog('brent')[0]?.symbol).toBe('BZ=F');
+    expect(searchCatalog('vanguard 500')[0]?.symbol).toBe('VOO');
+    expect(searchCatalog('nonexistent company')).toEqual([]);
     expect(getRelatedSymbols('META').slice(0, 4)).toEqual(['AMZN', 'MSFT', 'NVDA', 'AAPL']);
+
+    const cryptoList = getCatalogByAssetClass('crypto').map((item) => item.symbol);
+    expect(cryptoList).toContain('XRP-USD');
+    expect(cryptoList).toContain('DOGE-USD');
 
     const custom = fallbackTradableInfo('avgo');
     expect(custom.symbol).toBe('AVGO');

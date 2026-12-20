@@ -133,7 +133,8 @@ export function PriceChart({
       ? alignedQuote.previousClose
       : series.previousClose;
 
-  const refLabelPrefix = series.source === 'kraken' ? 'UTC open' : 'Prev close';
+  const refLabelPrefix =
+    series.source === 'kraken' ? 'UTC open' : assetClass === 'crypto' ? '24h ref' : 'Prev close';
 
   const alignedPoints = useMemo(() => {
     if (isStaleSeries) return [];
@@ -383,7 +384,7 @@ export function PriceChart({
             </strong>
             {inspectedDelta && (
               <span className={inspectedDelta.change >= 0 ? 'text-up' : 'text-down'}>
-                {formatSignedChange(inspectedDelta.change, assetClass)} (
+                {formatSignedChange(inspectedDelta.change, assetClass, inspected.point.price)} (
                 {formatPercent(inspectedDelta.pct, { signed: true })})
               </span>
             )}

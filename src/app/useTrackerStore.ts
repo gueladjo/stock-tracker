@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { loadChart, loadQuotes, type DataIssue } from '@/data/marketService';
 import { getDemoChart, getDemoQuotes } from '@/data/providers/demo';
-import { fallbackTradableInfo, getRelatedSymbols, normalizeSymbol } from '@/domain/catalog';
+import { isKrakenSupported } from '@/data/providers/kraken';
+import { getRelatedSymbols, lookupCatalogItem, normalizeSymbol } from '@/domain/catalog';
 import type {
   AppSettings,
   BackupPayload,
@@ -56,7 +57,20 @@ export interface TrackerStore {
   resetAll: () => MutateActionResult;
 }
 
-export function useTrackerStore(routeSymbol?: string): TrackerStore {
+function emptyChartSeries(range: ChartRange): ChartSeries {
+  return {
+    symbol: '',
+    range,
+    currency: 'USD',
+    previousClose: 0,
+    points: [],
+    sessionBands: [],
+    source: 'worker',
+    fetchedAt: 0,
+  };
+}
+
+export function useTrackerStore(routeSymbol?: string, extraSymbols: readonly string[] = []): TrackerStore {
   const storageHandleRef = useRef<BrowserStorageHandle | null>(null);
   if (!storageHandleRef.current) {
     storageHandleRef.current = createSafeBrowserStorage();
@@ -69,20 +83,41 @@ export function useTrackerStore(routeSymbol?: string): TrackerStore {
 
   const selectedSymbol = routeSymbol ? normalizeSymbol(routeSymbol) : state.selectedSymbol;
 
+  const extraSymbolsKey = extraSymbols.map(normalizeSymbol).filter(Boolean).join(',');
   const symbolsToTrack = useMemo(() => {
     const related = getRelatedSymbols(selectedSymbol);
-    const all = [selectedSymbol, ...state.watchlist.map((w) => w.symbol), ...related];
+    const extras = extraSymbolsKey ? extraSymbolsKey.split(',') : [];
+    const all = [selectedSymbol, ...extras, ...state.watchlist.map((w) => w.symbol), ...related];
     return [...new Set(all.map(normalizeSymbol).filter(Boolean))];
-  }, [selectedSymbol, state.watchlist]);
+  }, [selectedSymbol, extraSymbolsKey, state.watchlist]);
 
-  // Seed initial quotes immediately from persisted cache + deterministic demo so first paint is instant.
-  const [quotes, setQuotes] = useState<Record<string, Quote>>(() => ({
-    ...getDemoQuotes(symbolsToTrack),
-    ...state.cachedQuotes,
-  }));
-  const [chart, setChart] = useState<ChartSeries>(() => getDemoChart(selectedSymbol, '1D'));
-  const [quotesLoading, setQuotesLoading] = useState(false);
-  const [chartLoading, setChartLoading] = useState(false);
+  const symbolsKey = symbolsToTrack.join(',');
+  const quotesFetchKey = `${state.settings.dataMode}|${state.settings.workerUrl}|${symbolsKey}`;
+
+  // Seed initial quotes immediately from persisted cache + deterministic demo so first paint is instant,
+  // while never inventing synthetic demo prices for unknown symbols in live Worker mode.
+  const [quotes, setQuotes] = useState<Record<string, Quote>>(() => {
+    const seedable =
+      state.settings.dataMode === 'worker'
+        ? symbolsToTrack.filter((sym) => lookupCatalogItem(sym) !== undefined)
+        : state.settings.dataMode === 'browser-direct'
+          ? symbolsToTrack.filter((sym) => !isKrakenSupported(sym))
+          : symbolsToTrack;
+    return {
+      ...getDemoQuotes(seedable),
+      ...state.cachedQuotes,
+    };
+  });
+  const [chart, setChart] = useState<ChartSeries>(() =>
+    state.settings.dataMode === 'worker' && lookupCatalogItem(selectedSymbol) === undefined
+      ? emptyChartSeries('1D')
+      : getDemoChart(selectedSymbol, '1D'),
+  );
+  const [quotesLoading, setQuotesLoading] = useState(() => state.settings.dataMode !== 'demo');
+  const [settledQuotesKey, setSettledQuotesKey] = useState<string>(() =>
+    state.settings.dataMode === 'demo' ? quotesFetchKey : '',
+  );
+  const [chartLoading, setChartLoading] = useState(() => state.settings.dataMode !== 'demo');
   const [quotesIssue, setQuotesIssue] = useState<DataIssue | null>(null);
   const [chartIssue, setChartIssue] = useState<DataIssue | null>(null);
   const [lastRefreshedAt, setLastRefreshedAt] = useState<number | null>(null);
@@ -116,7 +151,6 @@ export function useTrackerStore(routeSymbol?: string): TrackerStore {
   }, [storage, storagePersistent]);
 
   // Fetch quotes whenever tracked symbols, data settings, or manual refresh change.
-  const symbolsKey = symbolsToTrack.join(',');
   useEffect(() => {
     let cancelled = false;
     const settings = stateRef.current.settings;
@@ -128,9 +162,16 @@ export function useTrackerStore(routeSymbol?: string): TrackerStore {
       const result = await loadQuotes(list, settings, fetch, cachedQuotes);
       if (cancelled) return;
 
-      setQuotes((prev) => ({ ...prev, ...result.quotes }));
+      setQuotes((prev) => {
+        const next = { ...prev, ...result.quotes };
+        for (const sym of result.unavailableSymbols) {
+          delete next[sym];
+        }
+        return next;
+      });
       setQuotesIssue(result.issue ?? null);
       setLastRefreshedAt(Date.now());
+      setSettledQuotesKey(quotesFetchKey);
       setQuotesLoading(false);
 
       // Persist ONLY genuinely fresh live quotes into localStorage cache (never fallback/missing symbols).
@@ -146,7 +187,7 @@ export function useTrackerStore(routeSymbol?: string): TrackerStore {
     return () => {
       cancelled = true;
     };
-  }, [symbolsKey, state.settings.dataMode, state.settings.workerUrl, refreshNonce]);
+  }, [symbolsKey, quotesFetchKey, state.settings.dataMode, state.settings.workerUrl, refreshNonce]);
 
   // Fetch chart whenever selectedSymbol, activeRange, data settings, or manual refresh change.
   useEffect(() => {
@@ -289,12 +330,23 @@ export function useTrackerStore(routeSymbol?: string): TrackerStore {
     return { ok: true, selectedSymbol: nextState.selectedSymbol, settings: nextState.settings };
   }, [storage]);
 
-  // Guarantee active quote exists synchronously even for newly entered arbitrary symbols
+  // Synchronously guarantee Demo quotes for offline / non-Kraken symbols, while never fabricating
+  // synthetic quotes for unloaded or unknown symbols in live Worker mode.
   const resolvedQuotes = useMemo(() => {
-    if (selectedSymbol in quotes) return quotes;
-    const info = fallbackTradableInfo(selectedSymbol);
-    return { ...quotes, ...getDemoQuotes([info.symbol]) };
-  }, [quotes, selectedSymbol]);
+    if (state.settings.dataMode === 'worker') {
+      return quotes;
+    }
+    const missing = symbolsToTrack.filter((sym) => !(sym in quotes));
+    if (missing.length === 0) return quotes;
+    if (state.settings.dataMode === 'demo') {
+      return { ...quotes, ...getDemoQuotes(missing) };
+    }
+    const nonKraken = missing.filter((sym) => !isKrakenSupported(sym));
+    return nonKraken.length > 0 ? { ...quotes, ...getDemoQuotes(nonKraken) } : quotes;
+  }, [quotes, symbolsToTrack, state.settings.dataMode]);
+
+  const isQuotesLoading =
+    quotesLoading || (state.settings.dataMode !== 'demo' && settledQuotesKey !== quotesFetchKey);
 
   const storageIssue: DataIssue | null = storagePersistent
     ? null
@@ -312,7 +364,7 @@ export function useTrackerStore(routeSymbol?: string): TrackerStore {
     activeRange,
     quotes: resolvedQuotes,
     chart,
-    quotesLoading,
+    quotesLoading: isQuotesLoading,
     chartLoading,
     issue: quotesIssue ?? chartIssue ?? storageIssue,
     storagePersistent,

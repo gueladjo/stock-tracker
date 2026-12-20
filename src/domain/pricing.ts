@@ -87,7 +87,21 @@ function normalizeMarketStateHint(hint: string | undefined): TradingSession | un
  * the latest 24-hour / overnight / extended-hours trade while preserving regular-session close details.
  */
 export function resolveQuote(input: RawQuoteInput, nowMs: number = input.fetchedAt): Quote {
-  const prevClose = finitePositive(input.previousClose) ? input.previousClose : input.regularPrice;
+  const rawPrevClose = finitePositive(input.previousClose) ? input.previousClose : input.regularPrice;
+  // For continuous crypto feeds that report an upstream rolling 24h change (e.g., Yahoo v7),
+  // align `previousClose` to the exact reference price implied by `regularPrice - regularChange`
+  // so headline delta, stats baseline, and the 1D chart reference line never disagree.
+  const impliedCryptoRef =
+    input.assetClass === 'crypto' &&
+    input.regularChange !== undefined &&
+    input.regularChangePercent !== undefined &&
+    Number.isFinite(input.regularChange) &&
+    Number.isFinite(input.regularChangePercent)
+      ? input.regularPrice - input.regularChange
+      : undefined;
+  const prevClose =
+    impliedCryptoRef !== undefined && finitePositive(impliedCryptoRef) ? impliedCryptoRef : rawPrevClose;
+
   const regDelta =
     input.regularChange !== undefined && input.regularChangePercent !== undefined
       ? { change: input.regularChange, changePercent: input.regularChangePercent }

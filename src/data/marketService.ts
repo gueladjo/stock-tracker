@@ -1,4 +1,4 @@
-import { fallbackTradableInfo, normalizeSymbol, searchCatalog } from '@/domain/catalog';
+import { fallbackTradableInfo, lookupCatalogItem, normalizeSymbol, searchCatalog } from '@/domain/catalog';
 import type { AppSettings, ChartRange, ChartSeries, Quote, TradableInfo } from '@/domain/types';
 import { getDemoChart, getDemoQuotes } from './providers/demo';
 import { fetchKrakenChart, fetchKrakenQuotes, isKrakenSupported } from './providers/kraken';
@@ -23,6 +23,8 @@ export interface QuotesFetchResult {
   quotes: Record<string, Quote>;
   /** Only freshly fetched live quotes eligible to be written into persisted cache. */
   freshLiveQuotes: Record<string, Quote>;
+  /** Requested symbols that have no live or cached quote available (never fabricated in live mode). */
+  unavailableSymbols: string[];
   issue?: DataIssue;
 }
 
@@ -31,34 +33,69 @@ export interface ChartFetchResult {
   issue?: DataIssue;
 }
 
+export interface SearchResultItem extends TradableInfo {
+  /** True when synthesized locally from raw user text rather than a verified catalog or remote listing. */
+  isCustomFallback?: boolean;
+}
+
 export interface SearchAssetsResult {
-  results: TradableInfo[];
+  results: SearchResultItem[];
   remoteError?: string;
 }
 
 function buildFallbackQuotes(
   symbols: readonly string[],
   cachedQuotes: Record<string, Quote>,
-): { quotes: Record<string, Quote>; usedCacheCount: number } {
+  options: { allowDemoForCatalog?: boolean; allowDemoForNonCatalog?: boolean } = {},
+): { quotes: Record<string, Quote>; usedCacheCount: number; unavailableSymbols: string[] } {
+  const { allowDemoForCatalog = true, allowDemoForNonCatalog = true } = options;
   const out: Record<string, Quote> = {};
+  const unavailableSymbols: string[] = [];
   let usedCacheCount = 0;
+
   for (const sym of symbols) {
     const cached = cachedQuotes[sym];
     if (cached && cached.source !== 'demo') {
       out[sym] = { ...cached, cached: true };
       usedCacheCount++;
-    } else {
-      const demo = getDemoQuotes([sym])[sym];
-      if (demo) out[sym] = demo;
+      continue;
     }
+    const isCatalog = lookupCatalogItem(sym) !== undefined;
+    if ((isCatalog && allowDemoForCatalog) || (!isCatalog && allowDemoForNonCatalog)) {
+      const demo = getDemoQuotes([sym])[sym];
+      if (demo) {
+        out[sym] = demo;
+        continue;
+      }
+    }
+    unavailableSymbols.push(sym);
   }
-  return { quotes: out, usedCacheCount };
+  return { quotes: out, usedCacheCount, unavailableSymbols };
 }
 
-function fallbackSuffix(usedCacheCount: number, totalCount: number): string {
-  if (usedCacheCount === 0) return 'Showing offline sample fallback.';
-  if (usedCacheCount === totalCount) return 'Showing cached last-known live prices.';
-  return 'Showing cached live prices where available and sample fallback for uncached symbols.';
+function emptyWorkerChart(symbol: string, range: ChartRange): ChartSeries {
+  const info = fallbackTradableInfo(symbol);
+  return {
+    symbol: info.symbol,
+    range,
+    currency: info.currency,
+    previousClose: 0,
+    points: [],
+    sessionBands: [],
+    source: 'worker',
+    fetchedAt: Date.now(),
+  };
+}
+
+function fallbackSuffix(usedCacheCount: number, totalCount: number, unavailableCount = 0): string {
+  const demoCount = Math.max(0, totalCount - usedCacheCount - unavailableCount);
+  if (usedCacheCount === totalCount && totalCount > 0) return 'Showing cached last-known live prices.';
+  if (usedCacheCount > 0 && demoCount > 0) {
+    return 'Showing cached live prices where available and sample fallback for uncached catalog symbols.';
+  }
+  if (usedCacheCount > 0) return 'Showing cached last-known live prices where available.';
+  if (demoCount > 0) return 'Showing offline sample fallback.';
+  return 'No live quotes are currently available.';
 }
 
 function toWorkerIssue(
@@ -66,9 +103,14 @@ function toWorkerIssue(
   context: 'quotes' | 'chart',
   usedCacheCount = 0,
   totalCount = 1,
+  unavailableCount = 0,
 ): DataIssue {
   const suffix =
-    context === 'quotes' ? fallbackSuffix(usedCacheCount, totalCount) : 'Showing offline sample fallback.';
+    context === 'quotes'
+      ? fallbackSuffix(usedCacheCount, totalCount, unavailableCount)
+      : unavailableCount > 0
+        ? 'No chart is available for this symbol.'
+        : 'Showing offline sample fallback.';
   if (err instanceof WorkerRequestError) {
     return {
       severity: 'error',
@@ -100,48 +142,80 @@ export async function loadQuotes(
   cachedQuotes: Record<string, Quote> = {},
 ): Promise<QuotesFetchResult> {
   const unique = [...new Set(symbols.map(normalizeSymbol).filter(Boolean))];
-  if (unique.length === 0) return { quotes: {}, freshLiveQuotes: {} };
+  if (unique.length === 0) return { quotes: {}, freshLiveQuotes: {}, unavailableSymbols: [] };
 
   if (settings.dataMode === 'worker' && settings.workerUrl) {
     try {
       const live = await fetchWorkerQuotes(settings.workerUrl, unique, fetchFn);
       const missing = unique.filter((s) => !(s in live));
       if (missing.length === unique.length) {
-        const fb = buildFallbackQuotes(unique, cachedQuotes);
+        const hasCatalogRequest = unique.some((s) => lookupCatalogItem(s) !== undefined);
+        const fb = buildFallbackQuotes(unique, cachedQuotes, {
+          allowDemoForCatalog: hasCatalogRequest,
+          allowDemoForNonCatalog: false,
+        });
+        if (!hasCatalogRequest && fb.usedCacheCount === 0) {
+          return {
+            quotes: {},
+            freshLiveQuotes: {},
+            unavailableSymbols: fb.unavailableSymbols,
+            issue: {
+              severity: 'warning',
+              source: 'worker',
+              code: 'NOT_FOUND',
+              title: 'No live quote found',
+              message: `No live market quote was found for ${unique.join(', ')}.`,
+              hint: 'Search by company name or check that the ticker matches a Yahoo Finance symbol (e.g., AAPL, BRK-B, BTC-USD).',
+            },
+          };
+        }
         return {
           quotes: fb.quotes,
           freshLiveQuotes: {},
+          unavailableSymbols: fb.unavailableSymbols,
           issue: {
             severity: 'error',
             source: 'worker',
             code: 'UPSTREAM_ERROR',
             title: 'Cloudflare Worker returned no live quotes',
-            message: `The Worker responded, but none of your symbols returned live data. ${fallbackSuffix(fb.usedCacheCount, unique.length)}`,
+            message: `The Worker responded, but none of your symbols returned live data. ${fallbackSuffix(fb.usedCacheCount, unique.length, fb.unavailableSymbols.length)}`,
             hint: 'Try again shortly or click Test in Settings to inspect the upstream Yahoo feed.',
           },
         };
       }
       if (missing.length > 0) {
-        const fb = buildFallbackQuotes(missing, cachedQuotes);
+        // Worker is healthy and returned live quotes for other symbols: keep cached live prices if
+        // available, and leave uncached missing symbols unavailable instead of inventing demo prices.
+        const fb = buildFallbackQuotes(missing, cachedQuotes, {
+          allowDemoForCatalog: false,
+          allowDemoForNonCatalog: false,
+        });
+        const cachedNote =
+          fb.usedCacheCount > 0 ? ' Showing cached last-known live prices where available.' : '';
         return {
           quotes: { ...fb.quotes, ...live },
           freshLiveQuotes: live,
+          unavailableSymbols: fb.unavailableSymbols,
           issue: {
             severity: 'warning',
             source: 'worker',
             title: 'Partial live quotes from Cloudflare Worker',
-            message: `Missing live quotes for ${missing.join(', ')}. ${fallbackSuffix(fb.usedCacheCount, missing.length)}`,
-            hint: 'Check that those ticker symbols match Yahoo Finance tickers (e.g., BRK-B, BTC-USD, BZ=F).',
+            message: `No live quote returned for ${missing.join(', ')}.${cachedNote}`,
+            hint: 'Check that those ticker symbols match Yahoo Finance tickers (e.g., AAPL, BRK-B, BTC-USD, BZ=F).',
           },
         };
       }
-      return { quotes: live, freshLiveQuotes: live };
+      return { quotes: live, freshLiveQuotes: live, unavailableSymbols: [] };
     } catch (err) {
-      const fb = buildFallbackQuotes(unique, cachedQuotes);
+      const fb = buildFallbackQuotes(unique, cachedQuotes, {
+        allowDemoForCatalog: true,
+        allowDemoForNonCatalog: false,
+      });
       return {
         quotes: fb.quotes,
         freshLiveQuotes: {},
-        issue: toWorkerIssue(err, 'quotes', fb.usedCacheCount, unique.length),
+        unavailableSymbols: fb.unavailableSymbols,
+        issue: toWorkerIssue(err, 'quotes', fb.usedCacheCount, unique.length, fb.unavailableSymbols.length),
       };
     }
   }
@@ -187,10 +261,10 @@ export async function loadQuotes(
         };
       }
     }
-    return { quotes, freshLiveQuotes, issue };
+    return { quotes, freshLiveQuotes, unavailableSymbols: [], issue };
   }
 
-  return { quotes: getDemoQuotes(unique), freshLiveQuotes: {} };
+  return { quotes: getDemoQuotes(unique), freshLiveQuotes: {}, unavailableSymbols: [] };
 }
 
 export async function loadChart(
@@ -206,6 +280,23 @@ export async function loadChart(
       const series = await fetchWorkerChart(settings.workerUrl, normalized, range, fetchFn);
       return { series };
     } catch (err) {
+      const isNotFound = err instanceof WorkerRequestError && err.code === 'NOT_FOUND';
+      const isCatalog = lookupCatalogItem(normalized) !== undefined;
+      if (isNotFound || !isCatalog) {
+        return {
+          series: emptyWorkerChart(normalized, range),
+          issue: isNotFound
+            ? {
+                severity: 'warning',
+                source: 'worker',
+                code: 'NOT_FOUND',
+                title: `No live chart for ${normalized}`,
+                message: `No live chart data was found for ${normalized}.`,
+                hint: 'Check that the ticker symbol matches a valid Yahoo Finance symbol.',
+              }
+            : toWorkerIssue(err, 'chart', 0, 1, 1),
+        };
+      }
       return {
         series: getDemoChart(normalized, range),
         issue: toWorkerIssue(err, 'chart'),
@@ -237,13 +328,41 @@ export async function loadChart(
 export const VALID_CUSTOM_TICKER = /^[A-Z0-9^][A-Z0-9.\-=^]{0,14}$/;
 
 /**
- * Synchronous built-in catalog + custom ticker lookup so Enter never races a debounce timer.
+ * Detect when the user's single-word query already matches a whole word in a verified asset name
+ * (e.g., "apple" -> "Apple Inc", "tesla" -> "Tesla Inc", "bitcoin" -> "Bitcoin USD") so we do not
+ * synthesize a misleading custom ticker beside the real listing.
  */
-export function searchLocalAssets(query: string): TradableInfo[] {
-  const local = searchCatalog(query, 10);
+function hasWholeWordNameMatch(items: readonly TradableInfo[], upperQuery: string): boolean {
+  for (const item of items) {
+    const words = item.name.toUpperCase().split(/[^A-Z0-9]+/);
+    if (words.includes(upperQuery)) return true;
+  }
+  return false;
+}
+
+function buildCustomFallbackItem(
+  trimmed: string,
+  verified: readonly TradableInfo[],
+): SearchResultItem | undefined {
+  if (!trimmed || !VALID_CUSTOM_TICKER.test(trimmed)) return undefined;
+  if (verified.some((m) => m.symbol === trimmed)) return undefined;
+  if (hasWholeWordNameMatch(verified, trimmed)) return undefined;
+  return { ...fallbackTradableInfo(trimmed), isCustomFallback: true };
+}
+
+/**
+ * Synchronous built-in catalog + optional custom ticker lookup so Enter never races a debounce timer.
+ */
+export function searchLocalAssets(
+  query: string,
+  options: { includeCustomFallback?: boolean } = {},
+): SearchResultItem[] {
+  const { includeCustomFallback = true } = options;
+  const local: SearchResultItem[] = searchCatalog(query, 10);
   const trimmed = normalizeSymbol(query);
-  if (trimmed && VALID_CUSTOM_TICKER.test(trimmed) && !local.some((m) => m.symbol === trimmed)) {
-    return [...local, fallbackTradableInfo(trimmed)].slice(0, 12);
+  if (includeCustomFallback) {
+    const custom = buildCustomFallbackItem(trimmed, local);
+    if (custom) return [...local, custom].slice(0, 12);
   }
   return local.slice(0, 12);
 }
@@ -253,33 +372,23 @@ export async function searchAssets(
   settings: AppSettings,
   fetchFn: typeof fetch = fetch,
 ): Promise<SearchAssetsResult> {
-  const local = searchLocalAssets(query);
+  const localVerified: SearchResultItem[] = searchCatalog(query, 10);
   const trimmed = normalizeSymbol(query);
 
-  let merged = [...local];
-  let remoteError: string | undefined;
-
-  if (settings.dataMode === 'worker' && settings.workerUrl && trimmed.length >= 1) {
+  if (settings.dataMode === 'worker' && settings.workerUrl && query.trim().length >= 1) {
+    let remoteError: string | undefined;
     try {
-      const remote = await searchWorkerTradables(settings.workerUrl, trimmed, fetchFn);
-      const seen = new Set(merged.map((m) => m.symbol));
-      const extras: TradableInfo[] = [];
+      const remote = await searchWorkerTradables(settings.workerUrl, query.trim(), fetchFn);
+      const seen = new Set(localVerified.map((m) => m.symbol));
+      const extras: SearchResultItem[] = [];
       for (const item of remote) {
         if (!seen.has(item.symbol)) {
           seen.add(item.symbol);
           extras.push(item);
         }
       }
-      // Keep any synthesized custom-ticker fallback at the end after verified remote matches
-      const hasCustomTail =
-        merged.length > 0 &&
-        merged[merged.length - 1]!.symbol === trimmed &&
-        merged[merged.length - 1]!.name === trimmed;
-      if (hasCustomTail && extras.some((e) => e.symbol === trimmed)) {
-        merged = [...merged.slice(0, -1), ...extras];
-      } else {
-        merged = [...merged, ...extras];
-      }
+      // Remote search succeeded: return only verified catalog & Yahoo matches (no synthetic ticker fabrication).
+      return { results: [...localVerified, ...extras].slice(0, 12) };
     } catch (err) {
       remoteError =
         err instanceof WorkerRequestError
@@ -287,8 +396,11 @@ export async function searchAssets(
           : err instanceof Error
             ? err.message
             : 'Remote search unavailable';
+      const custom = buildCustomFallbackItem(trimmed, localVerified);
+      const fallbackList = custom ? [...localVerified, custom] : localVerified;
+      return { results: fallbackList.slice(0, 12), remoteError };
     }
   }
 
-  return { results: merged.slice(0, 12), remoteError };
+  return { results: searchLocalAssets(query) };
 }
