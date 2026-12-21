@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { loadChart, loadQuotes, searchAssets, searchLocalAssets } from '@/data/marketService';
 import { DEMO_NOW_MS, getDemoChart, getDemoQuote } from '@/data/providers/demo';
 import { fetchKrakenChart, fetchKrakenQuotes } from '@/data/providers/kraken';
-import { checkWorkerHealth, fetchWorkerQuotes } from '@/data/providers/worker';
+import { checkWorkerHealth, fetchWorkerChart, fetchWorkerQuotes } from '@/data/providers/worker';
 import { defaultSettings } from '@/storage/store';
 
 function mockJsonResponse(data: unknown, status = 200): Response {
@@ -387,5 +387,129 @@ describe('market data providers and orchestrator', () => {
     const aborted = await pending;
     expect(aborted.issue).toBeUndefined();
     expect(aborted.quotes).toEqual({});
+  });
+
+  it('sanitizes malformed remote quote fields and rejects mismatched or unusable Worker charts', async () => {
+    const weirdQuoteFetch: typeof fetch = async () =>
+      mockJsonResponse({
+        quotes: [
+          {
+            symbol: 'META',
+            name: 42,
+            exchange: null,
+            currency: 123,
+            assetClass: 'bogus',
+            regularPrice: 710,
+            regularTime: 9e16,
+            previousClose: 700,
+          },
+          { symbol: 'BAD', regularPrice: -5 },
+        ],
+      });
+    const quotes = await fetchWorkerQuotes(
+      'https://proxy.example.workers.dev',
+      ['META'],
+      weirdQuoteFetch,
+      DEMO_NOW_MS,
+    );
+    expect(quotes.META?.currency).toBe('USD');
+    expect(quotes.META?.name).toBe('Meta Platforms Inc');
+    expect(quotes.META?.liveTimestamp).toBe(DEMO_NOW_MS);
+    expect(quotes.BAD).toBeUndefined();
+
+    // Wrong symbol in chart response
+    const wrongSymFetch: typeof fetch = async () =>
+      mockJsonResponse({
+        symbol: 'AAPL',
+        range: '1Y',
+        points: [{ timestamp: DEMO_NOW_MS, price: 200 }],
+      });
+    await expect(
+      fetchWorkerChart('https://proxy.example.workers.dev', 'META', '1Y', wrongSymFetch, DEMO_NOW_MS),
+    ).rejects.toThrow(/Mismatched|Requested META/i);
+
+    // Wrong range in chart response
+    const wrongRangeFetch: typeof fetch = async () =>
+      mockJsonResponse({
+        symbol: 'META',
+        range: '5D',
+        points: [{ timestamp: DEMO_NOW_MS, price: 700 }],
+      });
+    await expect(
+      fetchWorkerChart('https://proxy.example.workers.dev', 'META', '1Y', wrongRangeFetch, DEMO_NOW_MS),
+    ).rejects.toThrow(/Requested META/i);
+
+    // Points that all fail validation
+    const invalidPointsFetch: typeof fetch = async () =>
+      mockJsonResponse({
+        symbol: 'META',
+        range: '1Y',
+        points: [
+          { timestamp: 9e16, price: 700 },
+          { timestamp: DEMO_NOW_MS, price: -10 },
+        ],
+      });
+    await expect(
+      fetchWorkerChart('https://proxy.example.workers.dev', 'META', '1Y', invalidPointsFetch, DEMO_NOW_MS),
+    ).rejects.toThrow(/no usable price points/i);
+
+    // Valid normalized response succeeds
+    const okChartFetch: typeof fetch = async () =>
+      mockJsonResponse({
+        symbol: 'meta',
+        range: '1y',
+        points: [
+          { timestamp: DEMO_NOW_MS - 86_400_000, price: 690 },
+          { timestamp: DEMO_NOW_MS, price: 710 },
+        ],
+      });
+    const okSeries = await fetchWorkerChart(
+      'https://proxy.example.workers.dev',
+      'META',
+      '1Y',
+      okChartFetch,
+      DEMO_NOW_MS,
+    );
+    expect(okSeries.symbol).toBe('META');
+    expect(okSeries.range).toBe('1Y');
+    expect(okSeries.points.length).toBe(2);
+  });
+
+  it('preserves successful batch quotes when another batch fails in either completion order', async () => {
+    const symbols = Array.from({ length: 41 }, (_, i) => `SYM${i + 1}`);
+    const settings = { ...defaultSettings('https://proxy.example.workers.dev'), dataMode: 'worker' as const };
+
+    for (const failFirst of [false, true]) {
+      const mixedFetch: typeof fetch = async (input) => {
+        const url = new URL(String(input));
+        const syms = (url.searchParams.get('symbols') ?? '').split(',').filter(Boolean);
+        const isSmallBatch = syms.length === 1;
+        if (isSmallBatch) {
+          if (!failFirst) await new Promise((r) => setTimeout(r, 10));
+          return mockJsonResponse({ error: 'Upstream failed', code: 'UPSTREAM_ERROR' }, 502);
+        }
+        if (failFirst) await new Promise((r) => setTimeout(r, 10));
+        return mockJsonResponse({
+          quotes: syms.map((symbol, idx) => ({
+            symbol,
+            name: `${symbol} Corp`,
+            exchange: 'NASDAQ',
+            currency: 'USD',
+            assetClass: 'equity',
+            supports24h: true,
+            regularPrice: 100 + idx,
+            regularTime: DEMO_NOW_MS,
+            previousClose: 99 + idx,
+          })),
+        });
+      };
+
+      const res = await loadQuotes(symbols, settings, mixedFetch);
+      expect(Object.keys(res.freshLiveQuotes).length).toBe(40);
+      expect(Object.keys(res.quotes).length).toBe(40);
+      expect(res.unavailableSymbols).toEqual(['SYM41']);
+      expect(res.issue?.severity).toBe('warning');
+      expect(res.issue?.message).toContain('SYM41');
+    }
   });
 });

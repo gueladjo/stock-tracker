@@ -11,7 +11,7 @@ import { getDemoChart, getDemoQuotes } from './providers/demo';
 import { fetchKrakenChart, fetchKrakenQuotes, isKrakenSupported } from './providers/kraken';
 import {
   fetchWorkerChart,
-  fetchWorkerQuotes,
+  fetchWorkerQuotesDetailed,
   searchWorkerTradables,
   WorkerRequestError,
   type WorkerErrorCode,
@@ -154,7 +154,7 @@ export async function loadQuotes(
 
   if (settings.dataMode === 'worker' && settings.workerUrl) {
     try {
-      const live = await fetchWorkerQuotes(
+      const detailed = await fetchWorkerQuotesDetailed(
         settings.workerUrl,
         unique,
         fetchFn,
@@ -162,6 +162,45 @@ export async function loadQuotes(
         undefined,
         signal,
       );
+      if (detailed.failedBatches.length > 0 && detailed.failedBatches.length === detailed.totalBatches) {
+        throw detailed.failedBatches[0]!.error;
+      }
+
+      const live = detailed.quotes;
+      if (detailed.failedBatches.length > 0) {
+        const failedSet = new Set(detailed.failedBatches.flatMap((b) => b.symbols));
+        const failedMissing = unique.filter((s) => failedSet.has(s) && !(s in live));
+        const healthyMissing = unique.filter((s) => !failedSet.has(s) && !(s in live));
+        const failedFb = buildFallbackQuotes(failedMissing, cachedQuotes, {
+          allowDemoForCatalog: true,
+          allowDemoForNonCatalog: false,
+        });
+        const healthyFb = buildFallbackQuotes(healthyMissing, cachedQuotes, {
+          allowDemoForCatalog: false,
+          allowDemoForNonCatalog: false,
+        });
+        const firstErr = detailed.failedBatches[0]!.error;
+        const baseIssue = toWorkerIssue(
+          firstErr,
+          'quotes',
+          failedFb.usedCacheCount + healthyFb.usedCacheCount,
+          failedMissing.length + healthyMissing.length,
+          failedFb.unavailableSymbols.length + healthyFb.unavailableSymbols.length,
+        );
+        const failedCount = detailed.failedBatches.length;
+        return {
+          quotes: { ...failedFb.quotes, ...healthyFb.quotes, ...live },
+          freshLiveQuotes: live,
+          unavailableSymbols: [...failedFb.unavailableSymbols, ...healthyFb.unavailableSymbols],
+          issue: {
+            ...baseIssue,
+            severity: 'warning',
+            title: `Partial Cloudflare Worker quote failure (${failedCount} of ${detailed.totalBatches} ${detailed.totalBatches === 1 ? 'batch' : 'batches'} failed)`,
+            message: `Loaded ${Object.keys(live).length} live quotes, but ${failedMissing.length} ${failedMissing.length === 1 ? 'symbol' : 'symbols'} (${failedMissing.slice(0, 5).join(', ')}${failedMissing.length > 5 ? '…' : ''}) failed. ${baseIssue.message}`,
+          },
+        };
+      }
+
       const missing = unique.filter((s) => !(s in live));
       if (missing.length === unique.length) {
         const hasCatalogRequest = unique.some((s) => lookupCatalogItem(s) !== undefined);

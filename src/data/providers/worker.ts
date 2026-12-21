@@ -109,6 +109,41 @@ interface WorkerChartPayload {
   points: { timestamp: number; price: number; volume?: number; session?: TradingSession }[];
 }
 
+const VALID_ASSET_CLASSES = new Set<AssetClass>(['equity', 'etf', 'crypto', 'index', 'fx', 'commodity']);
+const VALID_SESSIONS = new Set<TradingSession>([
+  'overnight',
+  'pre',
+  'regular',
+  'post',
+  'continuous',
+  'closed',
+]);
+const MAX_DATE_MS = 8.64e15;
+
+function optString(v: unknown): string | undefined {
+  return typeof v === 'string' && v.trim().length > 0 ? v.trim() : undefined;
+}
+
+function optFiniteNum(v: unknown): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+}
+
+function optPositiveNum(v: unknown): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined;
+}
+
+function optTimestampMs(v: unknown): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= MAX_DATE_MS ? v : undefined;
+}
+
+function optAssetClass(v: unknown): AssetClass | undefined {
+  return typeof v === 'string' && VALID_ASSET_CLASSES.has(v as AssetClass) ? (v as AssetClass) : undefined;
+}
+
+function optSession(v: unknown): TradingSession | undefined {
+  return typeof v === 'string' && VALID_SESSIONS.has(v as TradingSession) ? (v as TradingSession) : undefined;
+}
+
 function cleanBaseUrl(url: string): string {
   return url.trim().replace(/\/+$/, '');
 }
@@ -289,16 +324,89 @@ export async function checkWorkerHealth(
   };
 }
 
-export async function fetchWorkerQuotes(
+export interface WorkerQuotesBatchFailure {
+  symbols: string[];
+  error: unknown;
+}
+
+export interface WorkerQuotesDetailedResult {
+  quotes: Record<string, Quote>;
+  failedBatches: WorkerQuotesBatchFailure[];
+  totalBatches: number;
+}
+
+function normalizeWorkerQuoteItem(item: unknown, nowMs: number): Quote | null {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+  const raw = item as Record<string, unknown>;
+  if (typeof raw.symbol !== 'string') return null;
+  const symbol = normalizeSymbol(raw.symbol);
+  const regularPrice = optPositiveNum(raw.regularPrice);
+  if (!symbol || !isValidSymbol(symbol) || regularPrice === undefined) return null;
+
+  const fallback = fallbackTradableInfo(symbol);
+  const rawInput: RawQuoteInput = {
+    symbol,
+    name: optString(raw.name) ?? fallback.name,
+    exchange: optString(raw.exchange) ?? fallback.exchange,
+    currency: optString(raw.currency) ?? fallback.currency,
+    assetClass: optAssetClass(raw.assetClass) ?? fallback.assetClass,
+    supports24h: typeof raw.supports24h === 'boolean' ? raw.supports24h : fallback.supports24h,
+
+    regularPrice,
+    regularChange: optFiniteNum(raw.regularChange),
+    regularChangePercent: optFiniteNum(raw.regularChangePercent),
+    regularTime: optTimestampMs(raw.regularTime) ?? nowMs,
+    previousClose: optPositiveNum(raw.previousClose) ?? regularPrice,
+
+    preMarketPrice: optPositiveNum(raw.preMarketPrice),
+    preMarketChange: optFiniteNum(raw.preMarketChange),
+    preMarketChangePercent: optFiniteNum(raw.preMarketChangePercent),
+    preMarketTime: optTimestampMs(raw.preMarketTime),
+
+    postMarketPrice: optPositiveNum(raw.postMarketPrice),
+    postMarketChange: optFiniteNum(raw.postMarketChange),
+    postMarketChangePercent: optFiniteNum(raw.postMarketChangePercent),
+    postMarketTime: optTimestampMs(raw.postMarketTime),
+
+    overnightPrice: optPositiveNum(raw.overnightPrice),
+    overnightChange: optFiniteNum(raw.overnightChange),
+    overnightChangePercent: optFiniteNum(raw.overnightChangePercent),
+    overnightTime: optTimestampMs(raw.overnightTime),
+
+    marketStateHint: optString(raw.marketState),
+    open: optPositiveNum(raw.open),
+    dayHigh: optPositiveNum(raw.dayHigh),
+    dayLow: optPositiveNum(raw.dayLow),
+    volume: optPositiveNum(raw.volume),
+    avgVolume: optPositiveNum(raw.avgVolume),
+    marketCap: optPositiveNum(raw.marketCap),
+    peRatio: optPositiveNum(raw.peRatio),
+    fiftyTwoWeekHigh: optPositiveNum(raw.fiftyTwoWeekHigh),
+    fiftyTwoWeekLow: optPositiveNum(raw.fiftyTwoWeekLow),
+    dividendYield: optPositiveNum(raw.dividendYield),
+    quarterlyDividend: optPositiveNum(raw.quarterlyDividend),
+
+    source: 'worker',
+    fetchedAt: nowMs,
+  };
+  return resolveQuote(rawInput, nowMs);
+}
+
+/**
+ * Fetch quotes in batches of up to 40 symbols, collecting each batch outcome independently so a
+ * single failed batch never discards successful quotes from other batches while preserving
+ * whole-request cancellation.
+ */
+export async function fetchWorkerQuotesDetailed(
   workerUrl: string,
   symbols: readonly string[],
   fetchFn: typeof fetch = fetch,
   nowMs = Date.now(),
   timeoutMs = DEFAULT_WORKER_TIMEOUT_MS,
   signal?: AbortSignal,
-): Promise<Record<string, Quote>> {
+): Promise<WorkerQuotesDetailedResult> {
   const cleaned = [...new Set(symbols.map(normalizeSymbol).filter(Boolean))];
-  if (cleaned.length === 0) return {};
+  if (cleaned.length === 0) return { quotes: {}, failedBatches: [], totalBatches: 0 };
 
   const base = cleanBaseUrl(workerUrl);
   const batches: string[][] = [];
@@ -306,7 +414,7 @@ export async function fetchWorkerQuotes(
     batches.push(cleaned.slice(i, i + WORKER_QUOTES_BATCH_SIZE));
   }
 
-  const responses = await Promise.all(
+  const settled = await Promise.allSettled(
     batches.map(async (batch) => {
       const body = await fetchWorkerJson<{ quotes?: WorkerQuotePayload[]; error?: string }>(
         `${base}/api/quotes?symbols=${encodeURIComponent(batch.join(','))}`,
@@ -315,11 +423,11 @@ export async function fetchWorkerQuotes(
         timeoutMs,
         signal,
       );
-      if (!Array.isArray(body.quotes)) {
+      if (!body || !Array.isArray(body.quotes)) {
         throw new WorkerRequestError({
           code: 'INVALID_RESPONSE',
           title: 'Malformed Worker quotes response',
-          message: body.error ?? 'Worker response is missing a `quotes` array.',
+          message: optString(body?.error) ?? 'Worker response is missing a `quotes` array.',
           hint: 'Redeploy the latest `worker/` code with `npx wrangler deploy`.',
         });
       }
@@ -327,60 +435,48 @@ export async function fetchWorkerQuotes(
     }),
   );
 
-  const out: Record<string, Quote> = {};
-  for (const item of responses.flat()) {
-    if (!item || typeof item.symbol !== 'string' || typeof item.regularPrice !== 'number') continue;
-    const symbol = normalizeSymbol(item.symbol);
-    const fallback = fallbackTradableInfo(symbol);
-
-    const rawInput: RawQuoteInput = {
-      symbol,
-      name: item.name || fallback.name,
-      exchange: item.exchange || fallback.exchange,
-      currency: item.currency || fallback.currency,
-      assetClass: item.assetClass ?? fallback.assetClass,
-      supports24h: item.supports24h ?? fallback.supports24h,
-
-      regularPrice: item.regularPrice,
-      regularChange: item.regularChange,
-      regularChangePercent: item.regularChangePercent,
-      regularTime: item.regularTime ?? nowMs,
-      previousClose: item.previousClose ?? item.regularPrice,
-
-      preMarketPrice: item.preMarketPrice,
-      preMarketChange: item.preMarketChange,
-      preMarketChangePercent: item.preMarketChangePercent,
-      preMarketTime: item.preMarketTime,
-
-      postMarketPrice: item.postMarketPrice,
-      postMarketChange: item.postMarketChange,
-      postMarketChangePercent: item.postMarketChangePercent,
-      postMarketTime: item.postMarketTime,
-
-      overnightPrice: item.overnightPrice,
-      overnightChange: item.overnightChange,
-      overnightChangePercent: item.overnightChangePercent,
-      overnightTime: item.overnightTime,
-
-      marketStateHint: item.marketState,
-      open: item.open,
-      dayHigh: item.dayHigh,
-      dayLow: item.dayLow,
-      volume: item.volume,
-      avgVolume: item.avgVolume,
-      marketCap: item.marketCap,
-      peRatio: item.peRatio,
-      fiftyTwoWeekHigh: item.fiftyTwoWeekHigh,
-      fiftyTwoWeekLow: item.fiftyTwoWeekLow,
-      dividendYield: item.dividendYield,
-      quarterlyDividend: item.quarterlyDividend,
-
-      source: 'worker',
-      fetchedAt: nowMs,
-    };
-    out[symbol] = resolveQuote(rawInput, nowMs);
+  if (signal?.aborted) {
+    throw new DOMException('The operation was aborted.', 'AbortError');
   }
-  return out;
+
+  const out: Record<string, Quote> = {};
+  const failedBatches: WorkerQuotesBatchFailure[] = [];
+
+  for (let i = 0; i < settled.length; i++) {
+    const result = settled[i]!;
+    const batchSymbols = batches[i]!;
+    if (result.status === 'rejected') {
+      failedBatches.push({ symbols: batchSymbols, error: result.reason });
+      continue;
+    }
+    for (const item of result.value) {
+      const quote = normalizeWorkerQuoteItem(item, nowMs);
+      if (quote) {
+        out[quote.symbol] = quote;
+      }
+    }
+  }
+
+  return {
+    quotes: out,
+    failedBatches,
+    totalBatches: batches.length,
+  };
+}
+
+export async function fetchWorkerQuotes(
+  workerUrl: string,
+  symbols: readonly string[],
+  fetchFn: typeof fetch = fetch,
+  nowMs = Date.now(),
+  timeoutMs = DEFAULT_WORKER_TIMEOUT_MS,
+  signal?: AbortSignal,
+): Promise<Record<string, Quote>> {
+  const res = await fetchWorkerQuotesDetailed(workerUrl, symbols, fetchFn, nowMs, timeoutMs, signal);
+  if (res.failedBatches.length > 0 && res.failedBatches.length === res.totalBatches) {
+    throw res.failedBatches[0]!.error;
+  }
+  return res.quotes;
 }
 
 export async function fetchWorkerChart(
@@ -401,6 +497,26 @@ export async function fetchWorkerChart(
     timeoutMs,
     signal,
   );
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw new WorkerRequestError({
+      code: 'INVALID_RESPONSE',
+      title: `Malformed chart response for ${normalized}`,
+      message: 'Worker returned a non-object chart payload.',
+      hint: 'Verify the Worker URL and redeploy the latest `worker/` code.',
+    });
+  }
+
+  const responseSymbol = optString(body.symbol) ? normalizeSymbol(body.symbol) : '';
+  const responseRange = optString(body.range)?.toUpperCase() ?? '';
+  if (responseSymbol !== normalized || responseRange !== range) {
+    throw new WorkerRequestError({
+      code: 'INVALID_RESPONSE',
+      title: `Mismatched chart response for ${normalized}`,
+      message: `Requested ${normalized} (${range}), but Worker returned ${responseSymbol || 'unknown'} (${responseRange || 'unknown'}).`,
+      hint: 'Retry the request or verify proxy caching and Worker deployment.',
+    });
+  }
+
   if (!Array.isArray(body.points) || body.points.length === 0) {
     throw new WorkerRequestError({
       code: 'UPSTREAM_ERROR',
@@ -411,29 +527,38 @@ export async function fetchWorkerChart(
   }
 
   const fallback = fallbackTradableInfo(normalized);
-  const assetClass = body.assetClass ?? fallback.assetClass;
+  const assetClass = optAssetClass(body.assetClass) ?? fallback.assetClass;
 
-  const points: ChartPoint[] = body.points
-    .filter((pt) => Number.isFinite(pt.timestamp) && Number.isFinite(pt.price) && pt.price > 0)
-    .map((pt) => ({
-      timestamp: pt.timestamp,
-      price: pt.price,
-      volume: pt.volume,
-      session: pt.session ?? classifyTradingSession(pt.timestamp, assetClass),
-    }));
+  const points: ChartPoint[] = [];
+  for (const pt of body.points) {
+    if (!pt || typeof pt !== 'object') continue;
+    const ts = optTimestampMs(pt.timestamp);
+    const price = optPositiveNum(pt.price);
+    if (ts === undefined || price === undefined) continue;
+    points.push({
+      timestamp: ts,
+      price,
+      volume: optFiniteNum(pt.volume),
+      session: optSession(pt.session) ?? classifyTradingSession(ts, assetClass),
+    });
+  }
 
-  const regularCloseTime =
-    typeof body.regularCloseTime === 'number' &&
-    Number.isFinite(body.regularCloseTime) &&
-    body.regularCloseTime > 0
-      ? body.regularCloseTime
-      : undefined;
+  if (points.length === 0) {
+    throw new WorkerRequestError({
+      code: 'INVALID_RESPONSE',
+      title: `Invalid chart points for ${normalized}`,
+      message: `Worker returned no usable price points for ${normalized} (${range}).`,
+      hint: 'Retry shortly or inspect the Worker upstream feed in Settings.',
+    });
+  }
+
+  const regularCloseTime = optTimestampMs(body.regularCloseTime);
 
   return {
     symbol: normalized,
     range,
-    currency: body.currency || fallback.currency,
-    previousClose: body.previousClose ?? points[0]?.price ?? 0,
+    currency: optString(body.currency) ?? fallback.currency,
+    previousClose: optPositiveNum(body.previousClose) ?? points[0]!.price,
     ...(regularCloseTime !== undefined ? { regularCloseTime } : {}),
     points,
     sessionBands: range === '1D' ? computeSessionBands(points) : [],
@@ -457,7 +582,7 @@ export async function searchWorkerTradables(
     timeoutMs,
     signal,
   );
-  if (!Array.isArray(body.results)) return [];
+  if (!body || !Array.isArray(body.results)) return [];
   return body.results
     .filter((item) => item && typeof item.symbol === 'string' && isValidSymbol(item.symbol))
     .map((item) => {
@@ -465,11 +590,11 @@ export async function searchWorkerTradables(
       const fb = fallbackTradableInfo(sym);
       return {
         symbol: sym,
-        name: item.name || fb.name,
-        exchange: item.exchange || fb.exchange,
-        assetClass: item.assetClass ?? fb.assetClass,
-        currency: item.currency || fb.currency,
-        supports24h: item.supports24h ?? fb.supports24h,
+        name: optString(item.name) ?? fb.name,
+        exchange: optString(item.exchange) ?? fb.exchange,
+        assetClass: optAssetClass(item.assetClass) ?? fb.assetClass,
+        currency: optString(item.currency) ?? fb.currency,
+        supports24h: typeof item.supports24h === 'boolean' ? item.supports24h : fb.supports24h,
       };
     });
 }

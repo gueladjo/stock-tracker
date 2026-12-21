@@ -8,11 +8,13 @@ import type {
   AppSettings,
   AssetClass,
   DataMode,
+  DataSourceKind,
   PersistedState,
   Quote,
   ThemeMode,
   TimezoneMode,
   TradableInfo,
+  TradingSession,
   WatchlistItem,
 } from '@/domain/types';
 
@@ -65,6 +67,32 @@ const VALID_DATA_MODES: readonly DataMode[] = ['worker', 'browser-direct', 'demo
 const VALID_THEMES: readonly ThemeMode[] = ['light', 'dark', 'system'];
 const VALID_TZ_MODES: readonly TimezoneMode[] = ['et', 'local'];
 const VALID_ASSET_CLASSES: readonly AssetClass[] = ['equity', 'etf', 'crypto', 'index', 'fx', 'commodity'];
+const VALID_SESSIONS: readonly TradingSession[] = [
+  'overnight',
+  'pre',
+  'regular',
+  'post',
+  'continuous',
+  'closed',
+];
+const VALID_CACHED_SOURCES: readonly DataSourceKind[] = ['worker', 'kraken'];
+const MAX_DATE_MS = 8.64e15;
+
+function isValidTimestampMs(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= MAX_DATE_MS;
+}
+
+function isPositiveFinite(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0;
+}
+
+function isFiniteNum(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v);
+}
+
+function nonEmptyString(v: unknown): string | null {
+  return typeof v === 'string' && v.trim().length > 0 ? v.trim() : null;
+}
 
 export function defaultSettings(buildWorkerUrl = ''): AppSettings {
   const cleaned = sanitizeWorkerUrl(buildWorkerUrl);
@@ -218,23 +246,114 @@ export function pruneCachedQuotes(
   );
 }
 
+function sanitizeCachedQuote(expectedSymbol: string, value: unknown): Quote | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const q = value as Record<string, unknown>;
+
+  if (typeof q.symbol !== 'string') return null;
+  const symbol = normalizeSymbol(q.symbol);
+  if (!symbol || symbol !== expectedSymbol || !isValidSymbol(symbol)) return null;
+
+  if (
+    typeof q.source !== 'string' ||
+    !(VALID_CACHED_SOURCES as readonly string[]).includes(q.source) ||
+    typeof q.assetClass !== 'string' ||
+    !(VALID_ASSET_CLASSES as readonly string[]).includes(q.assetClass) ||
+    typeof q.activeSession !== 'string' ||
+    !(VALID_SESSIONS as readonly string[]).includes(q.activeSession)
+  ) {
+    return null;
+  }
+
+  const name = nonEmptyString(q.name);
+  const exchange = nonEmptyString(q.exchange);
+  const currency = nonEmptyString(q.currency);
+  const venueLabel = nonEmptyString(q.venueLabel);
+  if (!name || !exchange || !currency || !venueLabel) return null;
+
+  if (
+    !isPositiveFinite(q.livePrice) ||
+    !isPositiveFinite(q.regularPrice) ||
+    !isPositiveFinite(q.previousClose) ||
+    !isFiniteNum(q.liveChange) ||
+    !isFiniteNum(q.liveChangePercent) ||
+    !isFiniteNum(q.regularChange) ||
+    !isFiniteNum(q.regularChangePercent) ||
+    !isValidTimestampMs(q.liveTimestamp) ||
+    !isValidTimestampMs(q.regularTime) ||
+    !isValidTimestampMs(q.fetchedAt)
+  ) {
+    return null;
+  }
+
+  const fallback = fallbackTradableInfo(symbol);
+  const optPos = (v: unknown): number | undefined => (isPositiveFinite(v) ? v : undefined);
+  const optNum = (v: unknown): number | undefined => (isFiniteNum(v) ? v : undefined);
+  const optTs = (v: unknown): number | undefined => (isValidTimestampMs(v) ? v : undefined);
+
+  return {
+    symbol,
+    name,
+    exchange,
+    currency,
+    assetClass: q.assetClass as AssetClass,
+    supports24h: typeof q.supports24h === 'boolean' ? q.supports24h : fallback.supports24h,
+
+    livePrice: q.livePrice,
+    liveChange: q.liveChange,
+    liveChangePercent: q.liveChangePercent,
+    liveTimestamp: q.liveTimestamp,
+    activeSession: q.activeSession as TradingSession,
+    venueLabel,
+
+    regularPrice: q.regularPrice,
+    regularChange: q.regularChange,
+    regularChangePercent: q.regularChangePercent,
+    regularTime: q.regularTime,
+    previousClose: q.previousClose,
+
+    preMarketPrice: optPos(q.preMarketPrice),
+    preMarketChange: optNum(q.preMarketChange),
+    preMarketChangePercent: optNum(q.preMarketChangePercent),
+    preMarketTime: optTs(q.preMarketTime),
+
+    postMarketPrice: optPos(q.postMarketPrice),
+    postMarketChange: optNum(q.postMarketChange),
+    postMarketChangePercent: optNum(q.postMarketChangePercent),
+    postMarketTime: optTs(q.postMarketTime),
+
+    overnightPrice: optPos(q.overnightPrice),
+    overnightChange: optNum(q.overnightChange),
+    overnightChangePercent: optNum(q.overnightChangePercent),
+    overnightTime: optTs(q.overnightTime),
+
+    open: optPos(q.open),
+    dayHigh: optPos(q.dayHigh),
+    dayLow: optPos(q.dayLow),
+    volume: optPos(q.volume),
+    avgVolume: optPos(q.avgVolume),
+    marketCap: optPos(q.marketCap),
+    peRatio: optPos(q.peRatio),
+    fiftyTwoWeekHigh: optPos(q.fiftyTwoWeekHigh),
+    fiftyTwoWeekLow: optPos(q.fiftyTwoWeekLow),
+    dividendYield: optPos(q.dividendYield),
+    quarterlyDividend: optPos(q.quarterlyDividend),
+
+    source: q.source as DataSourceKind,
+    fetchedAt: q.fetchedAt,
+    cached: true,
+  };
+}
+
 function normalizeCachedQuotes(input: unknown): Record<string, Quote> {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return {};
   const out: Record<string, Quote> = {};
   for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
     const normalizedKey = normalizeSymbol(key);
     if (!isValidSymbol(normalizedKey)) continue;
-    if (!value || typeof value !== 'object') continue;
-    const q = value as Partial<Quote>;
-    if (
-      typeof q.symbol === 'string' &&
-      isValidSymbol(q.symbol) &&
-      typeof q.livePrice === 'number' &&
-      Number.isFinite(q.livePrice) &&
-      typeof q.regularPrice === 'number' &&
-      Number.isFinite(q.regularPrice)
-    ) {
-      out[normalizedKey] = { ...(q as Quote), cached: true };
+    const sanitized = sanitizeCachedQuote(normalizedKey, value);
+    if (sanitized) {
+      out[normalizedKey] = sanitized;
     }
   }
   return pruneCachedQuotes(out);

@@ -49,7 +49,7 @@ export function formatCompactPriceParts(
   currency?: string,
 ): CompactPriceParts {
   const amount = formatPrice(price, assetClass);
-  if (amount === '—' || assetClass === 'index' || assetClass === 'fx' || !currency) {
+  if (amount === '—' || assetClass === 'index' || assetClass === 'fx' || typeof currency !== 'string') {
     return { prefix: '', amount, suffix: '' };
   }
   const trimmed = currency.trim();
@@ -112,7 +112,16 @@ export function formatDividendYield(yieldPercent: number | undefined): string {
   return `${yieldPercent.toFixed(2)}%`;
 }
 
+function isValidDateMs(timestampMs: number): boolean {
+  return (
+    typeof timestampMs === 'number' &&
+    Number.isFinite(timestampMs) &&
+    !Number.isNaN(new Date(timestampMs).getTime())
+  );
+}
+
 export function formatTimestamp(timestampMs: number, tzMode: TimezoneMode = 'et'): string {
+  if (!isValidDateMs(timestampMs)) return '—';
   const timeZone = tzMode === 'et' ? 'America/New_York' : undefined;
   return new Intl.DateTimeFormat('en-US', {
     timeZone,
@@ -125,6 +134,7 @@ export function formatTimestamp(timestampMs: number, tzMode: TimezoneMode = 'et'
 }
 
 export function formatChartTime(timestampMs: number, range: ChartRange, tzMode: TimezoneMode = 'et'): string {
+  if (!isValidDateMs(timestampMs)) return '—';
   const timeZone = tzMode === 'et' ? 'America/New_York' : undefined;
   if (range === '1D') {
     return new Intl.DateTimeFormat('en-US', {
@@ -183,11 +193,12 @@ export function formatRangeBaselineDate(
   tzMode: TimezoneMode = 'et',
   referenceMs?: number,
 ): string {
+  if (!isValidDateMs(timestampMs)) return '—';
   const timeZone = tzMode === 'et' ? 'America/New_York' : undefined;
   const yearFmt = new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric' });
   const sameYear =
     referenceMs !== undefined &&
-    Number.isFinite(referenceMs) &&
+    isValidDateMs(referenceMs) &&
     yearFmt.format(new Date(timestampMs)) === yearFmt.format(new Date(referenceMs));
   const includeYear =
     range === '6M' || range === 'YTD' || range === '1Y' || range === '5Y' || range === 'MAX' || !sameYear;
@@ -201,6 +212,7 @@ export function formatRangeBaselineDate(
 }
 
 export function formatRelativeAge(timestampMs: number, nowMs: number): string {
+  if (!isValidDateMs(timestampMs) || !isValidDateMs(nowMs)) return '—';
   const diffSec = Math.max(0, Math.floor((nowMs - timestampMs) / 1000));
   if (diffSec < 15) return 'Just now';
   if (diffSec < 60) return `${diffSec}s ago`;

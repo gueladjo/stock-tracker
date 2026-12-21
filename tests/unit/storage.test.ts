@@ -221,4 +221,31 @@ describe('local persistence and JSON backup', () => {
     expect('SYM0' in pruned).toBe(true);
     expect(`SYM${MAX_CACHED_QUOTES + 9}` in pruned).toBe(true);
   });
+
+  it('drops damaged cachedQuotes entries individually while preserving valid peers, settings, and watchlist', () => {
+    const storage = makeMemoryStorage();
+    const validQuote = { ...getDemoQuote('NVDA'), source: 'worker' as const, cached: true };
+    const state = {
+      version: 1,
+      watchlist: createDefaultState().watchlist.slice(0, 2),
+      settings: { ...createDefaultState().settings, theme: 'dark' },
+      selectedSymbol: 'NVDA',
+      cachedQuotes: {
+        NVDA: validQuote,
+        META: { symbol: 'META', livePrice: 700, regularPrice: 700, source: 'worker' }, // missing liveTimestamp/fields
+        AAPL: { ...validQuote, symbol: 'MSFT' }, // key mismatch
+        TSLA: { ...validQuote, symbol: 'TSLA', currency: 123 }, // non-string display field
+        AMZN: { ...validQuote, symbol: 'AMZN', liveTimestamp: 9e15 }, // out-of-range Date
+        GOOGL: { ...validQuote, symbol: 'GOOGL', source: 'demo' }, // demo source not allowed in cache
+      },
+    };
+    storage.setItem(STORAGE_KEY, JSON.stringify(state));
+
+    const loaded = loadState(storage);
+    expect(loaded.settings.theme).toBe('dark');
+    expect(loaded.watchlist.length).toBe(2);
+    expect(loaded.selectedSymbol).toBe('NVDA');
+    expect(Object.keys(loaded.cachedQuotes)).toEqual(['NVDA']);
+    expect(loaded.cachedQuotes.NVDA?.livePrice).toBe(validQuote.livePrice);
+  });
 });
