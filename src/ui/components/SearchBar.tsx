@@ -27,7 +27,27 @@ export function SearchBar({ settings, followedSymbols, inputRef, onSelect, onTog
   const actualInputRef = inputRef ?? internalInputRef;
 
   const isWorkerSearch = settings.dataMode === 'worker' && Boolean(settings.workerUrl);
+  const providerKey = `${settings.dataMode}|${settings.workerUrl}`;
   const trimmedQuery = query.trim();
+  const settingsRef = useRef(settings);
+  const prevProviderKeyRef = useRef(providerKey);
+
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
+
+  // Isolate queries when switching data providers or Worker destinations so text typed under a
+  // previous provider (e.g., Demo) is never transmitted to a newly activated Worker.
+  useEffect(() => {
+    if (prevProviderKeyRef.current === providerKey) return;
+    prevProviderKeyRef.current = providerKey;
+    enterAbortRef.current?.abort();
+    enterAbortRef.current = null;
+    setQuery('');
+    setRemoteState(null);
+    setOpen(false);
+    setActiveIndex(0);
+  }, [providerKey]);
 
   // Compute local catalog matches synchronously so pressing Enter right after pasting/typing always
   // resolves against the current query. In Worker mode, skip synthetic custom-ticker fallback while
@@ -38,14 +58,15 @@ export function SearchBar({ settings, followedSymbols, inputRef, onSelect, onTog
   );
 
   useEffect(() => {
-    if (!isWorkerSearch || !trimmedQuery) {
+    if (!open || !isWorkerSearch || !trimmedQuery) {
       return;
     }
 
     let cancelled = false;
     const controller = new AbortController();
+    const activeSettings = settingsRef.current;
     const handle = window.setTimeout(() => {
-      void searchAssets(query, settings, fetch, controller.signal).then((res) => {
+      void searchAssets(query, activeSettings, fetch, controller.signal).then((res) => {
         if (cancelled || controller.signal.aborted) return;
         setRemoteState({ query, results: res.results, error: res.remoteError });
       });
@@ -56,7 +77,7 @@ export function SearchBar({ settings, followedSymbols, inputRef, onSelect, onTog
       controller.abort();
       window.clearTimeout(handle);
     };
-  }, [query, trimmedQuery, isWorkerSearch, settings]);
+  }, [open, query, trimmedQuery, isWorkerSearch, providerKey]);
 
   useEffect(() => {
     return () => {

@@ -57,14 +57,29 @@ function SettingsModalDialog({
   } | null>(null);
   const [testing, setTesting] = useState(false);
   const [backupMessage, setBackupMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const [pendingBackup, setPendingBackup] = useState<{
+    payload: BackupPayload;
+    droppedWatchlistCount: number;
+    gen: number;
+  } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const healthAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+  const mutationGenRef = useRef(0);
   const currentOrigin =
     typeof window !== 'undefined' && window.location?.origin
       ? window.location.origin
       : 'https://<user>.github.io';
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      mutationGenRef.current += 1;
+    };
+  }, []);
 
   // Move keyboard focus into dialog on open, trap Tab/Shift+Tab, close on Escape, and restore focus on close.
   useEffect(() => {
@@ -192,30 +207,116 @@ function SettingsModalDialog({
     setBackupMessage({ ok: true, text: `Exported ${state.watchlist.length} watchlist items.` });
   };
 
+  const formatMutationSuffix = (
+    result: Extract<MutateActionResult, { ok: true }>,
+    options: { includeRollback?: boolean; droppedCount?: number } = {},
+  ): string => {
+    const notes: string[] = [];
+    if (options.droppedCount && options.droppedCount > 0) {
+      notes.push(
+        `${options.droppedCount} invalid ${options.droppedCount === 1 ? 'entry' : 'entries'} skipped`,
+      );
+    }
+    if (result.strippedCache) {
+      notes.push('cached quotes cleared to fit storage');
+    }
+    if (result.memoryOnly) {
+      notes.push('session only — browser storage unavailable');
+    } else if (options.includeRollback) {
+      notes.push('rollback snapshot saved');
+    }
+    return notes.length > 0 ? ` (${notes.join('; ')})` : '';
+  };
+
+  const commitBackupImport = (payload: BackupPayload, droppedWatchlistCount: number) => {
+    const result = onImportBackup(payload);
+    if (!result.ok) {
+      setBackupMessage({ ok: false, text: result.error });
+      return;
+    }
+    setPendingBackup(null);
+    setWorkerDraft(result.settings.workerUrl);
+    setHealthStatus(null);
+    const suffix = formatMutationSuffix(result, {
+      includeRollback: true,
+      droppedCount: droppedWatchlistCount,
+    });
+    setBackupMessage({
+      ok: true,
+      text: `Restored ${payload.watchlist.length} watchlist items${suffix}.`,
+    });
+  };
+
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    const text = await file.text();
+    const gen = ++mutationGenRef.current;
+    setPendingBackup(null);
+
+    let text: string;
+    try {
+      text = await file.text();
+    } catch {
+      if (mountedRef.current && mutationGenRef.current === gen) {
+        setBackupMessage({ ok: false, text: 'Could not read the selected backup file.' });
+      }
+      return;
+    }
+
+    if (!mountedRef.current || mutationGenRef.current !== gen) {
+      return;
+    }
+
     const parsed = parseBackupJson(text);
     if (!parsed.ok) {
       setBackupMessage({ ok: false, text: parsed.error });
       return;
     }
-    const result = onImportBackup(parsed.payload);
-    if (!result.ok) {
-      setBackupMessage({ ok: false, text: result.error });
+
+    const switchesWorkerDestination =
+      parsed.payload.settings.dataMode === 'worker' &&
+      Boolean(parsed.payload.settings.workerUrl) &&
+      (settings.dataMode !== 'worker' || parsed.payload.settings.workerUrl !== settings.workerUrl);
+
+    if (switchesWorkerDestination) {
+      setBackupMessage(null);
+      setPendingBackup({
+        payload: parsed.payload,
+        droppedWatchlistCount: parsed.droppedWatchlistCount,
+        gen,
+      });
       return;
     }
-    setWorkerDraft(result.settings.workerUrl);
-    setHealthStatus(null);
-    setBackupMessage({
-      ok: true,
-      text: `Restored ${parsed.payload.watchlist.length} watchlist items (rollback snapshot saved).`,
-    });
+
+    commitBackupImport(parsed.payload, parsed.droppedWatchlistCount);
+  };
+
+  const handleConfirmPendingBackup = (keepCurrentProvider: boolean) => {
+    if (!pendingBackup) return;
+    mutationGenRef.current += 1;
+    const payloadToApply: BackupPayload = keepCurrentProvider
+      ? {
+          ...pendingBackup.payload,
+          settings: {
+            ...pendingBackup.payload.settings,
+            dataMode: settings.dataMode,
+            workerUrl: settings.workerUrl,
+          },
+        }
+      : pendingBackup.payload;
+    commitBackupImport(payloadToApply, pendingBackup.droppedWatchlistCount);
+  };
+
+  const handleCancelPendingBackup = () => {
+    mutationGenRef.current += 1;
+    setPendingBackup(null);
+    setBackupMessage({ ok: false, text: 'Backup import cancelled.' });
   };
 
   const handleUndo = () => {
+    mutationGenRef.current += 1;
+    setPendingBackup(null);
     const result = onRestoreRollback();
     if (!result.ok) {
       setBackupMessage({ ok: false, text: result.error });
@@ -223,10 +324,13 @@ function SettingsModalDialog({
     }
     setWorkerDraft(result.settings.workerUrl);
     setHealthStatus(null);
-    setBackupMessage({ ok: true, text: 'Reverted to pre-change rollback snapshot.' });
+    const suffix = formatMutationSuffix(result);
+    setBackupMessage({ ok: true, text: `Reverted to pre-change rollback snapshot${suffix}.` });
   };
 
   const handleReset = () => {
+    mutationGenRef.current += 1;
+    setPendingBackup(null);
     const result = onResetAll();
     if (!result.ok) {
       setBackupMessage({ ok: false, text: result.error });
@@ -234,9 +338,10 @@ function SettingsModalDialog({
     }
     setWorkerDraft(result.settings.workerUrl);
     setHealthStatus(null);
+    const suffix = formatMutationSuffix(result, { includeRollback: true });
     setBackupMessage({
       ok: true,
-      text: 'Reset watchlist and settings to defaults (rollback snapshot saved).',
+      text: `Reset watchlist and settings to defaults${suffix}.`,
     });
   };
 
@@ -446,6 +551,38 @@ function SettingsModalDialog({
                 Reset Defaults
               </button>
             </div>
+            {pendingBackup && (
+              <div
+                className="diagnostic-box diagnostic-box--warn backup-confirm"
+                role="status"
+                data-testid="backup-provider-confirm"
+              >
+                <strong>Backup switches live data to another Worker</strong>
+                <p>
+                  This backup points to <code>{pendingBackup.payload.settings.workerUrl}</code>. Live quote
+                  requests will send your followed symbols and active searches to that host.
+                </p>
+                <div className="button-row backup-confirm__actions">
+                  <button
+                    type="button"
+                    className="primary-btn"
+                    onClick={() => handleConfirmPendingBackup(true)}
+                  >
+                    Import &amp; Keep Current Provider
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary-btn"
+                    onClick={() => handleConfirmPendingBackup(false)}
+                  >
+                    Import &amp; Use Backup Worker
+                  </button>
+                  <button type="button" className="secondary-btn" onClick={handleCancelPendingBackup}>
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
             {backupMessage && (
               <p
                 className={`status-note ${backupMessage.ok ? 'status-note--ok' : 'status-note--err'}`}

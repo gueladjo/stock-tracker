@@ -272,11 +272,31 @@ export function loadState(storage: StorageLike, buildWorkerUrl = ''): PersistedS
 
 export function saveState(storage: StorageLike, state: PersistedState): boolean {
   try {
-    storage.setItem(STORAGE_KEY, JSON.stringify(state));
-    return true;
+    const serialized = JSON.stringify(state);
+    storage.setItem(STORAGE_KEY, serialized);
+    return storage.getItem(STORAGE_KEY) === serialized;
   } catch {
     return false;
   }
+}
+
+export type PersistStateResult = { ok: true; state: PersistedState; strippedCache: boolean } | { ok: false };
+
+/**
+ * Persist state durably, retrying once without volatile `cachedQuotes` if browser storage quota
+ * is exceeded. Verifies the write before reporting success.
+ */
+export function persistStateWithCacheRetry(storage: StorageLike, state: PersistedState): PersistStateResult {
+  if (saveState(storage, state)) {
+    return { ok: true, state, strippedCache: false };
+  }
+  if (Object.keys(state.cachedQuotes).length > 0) {
+    const cacheFree: PersistedState = { ...state, cachedQuotes: {} };
+    if (saveState(storage, cacheFree)) {
+      return { ok: true, state: cacheFree, strippedCache: true };
+    }
+  }
+  return { ok: false };
 }
 
 /**

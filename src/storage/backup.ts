@@ -5,6 +5,8 @@ import { normalizeSettings, normalizeWatchlist } from './store';
 export interface ParseBackupResult {
   ok: true;
   payload: BackupPayload;
+  /** Number of invalid or duplicate entries omitted from the backup's watchlist array. */
+  droppedWatchlistCount: number;
 }
 
 export interface ParseBackupError {
@@ -50,7 +52,12 @@ export function parseBackupJson(rawText: string, buildWorkerUrl = ''): ParseBack
     return { ok: false, error: 'Backup is missing a valid watchlist array.' };
   }
 
+  const rawWatchlistCount = obj.watchlist.length;
   const watchlist = normalizeWatchlist(obj.watchlist);
+  if (rawWatchlistCount > 0 && watchlist.length === 0) {
+    return { ok: false, error: 'Backup watchlist contains no valid ticker symbols.' };
+  }
+  const droppedWatchlistCount = Math.max(0, rawWatchlistCount - watchlist.length);
   const settings = normalizeSettings(obj.settings, buildWorkerUrl);
   const selectedSymbol =
     typeof obj.selectedSymbol === 'string' && isValidSymbol(obj.selectedSymbol)
@@ -59,6 +66,7 @@ export function parseBackupJson(rawText: string, buildWorkerUrl = ''): ParseBack
 
   return {
     ok: true,
+    droppedWatchlistCount,
     payload: {
       app: 'stock-tracker',
       version: 1,

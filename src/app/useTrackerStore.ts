@@ -19,11 +19,11 @@ import {
   loadRollbackSnapshot,
   loadState,
   moveWatchlistItem,
+  persistStateWithCacheRetry,
   pruneCachedQuotes,
   removeFromWatchlist,
   ROLLBACK_KEY,
   saveRollbackSnapshot,
-  saveState,
   STORAGE_KEY,
   type BrowserStorageHandle,
 } from '@/storage/store';
@@ -31,7 +31,14 @@ import {
 const BUILD_WORKER_URL = (import.meta.env.VITE_WORKER_URL as string | undefined) ?? '';
 
 export type MutateActionResult =
-  { ok: true; selectedSymbol: string; settings: AppSettings } | { ok: false; error: string };
+  | {
+      ok: true;
+      selectedSymbol: string;
+      settings: AppSettings;
+      memoryOnly?: boolean;
+      strippedCache?: boolean;
+    }
+  | { ok: false; error: string };
 
 export interface TrackerStore {
   state: PersistedState;
@@ -165,15 +172,8 @@ export function useTrackerStore(routeSymbol?: string, extraSymbols: readonly str
       skipNextPersistRef.current = false;
       return;
     }
-    if (saveState(storage, state)) {
-      setStorageWriteFailed(false);
-      return;
-    }
-    if (Object.keys(state.cachedQuotes).length > 0 && saveState(storage, { ...state, cachedQuotes: {} })) {
-      setStorageWriteFailed(false);
-      return;
-    }
-    setStorageWriteFailed(true);
+    const persisted = persistStateWithCacheRetry(storage, state);
+    setStorageWriteFailed(!persisted.ok);
   }, [storage, state]);
 
   // Sync updates from other open browser tabs without writing redundant echoes back to localStorage.
@@ -337,17 +337,74 @@ export function useTrackerStore(routeSymbol?: string, extraSymbols: readonly str
     setRefreshNonce((n) => n + 1);
   }, []);
 
-  const applyBackup = useCallback(
-    (payload: BackupPayload): MutateActionResult => {
-      const current = stateRef.current;
-      const saved = saveRollbackSnapshot(storage, current);
-      if (!saved) {
+  const commitDurableState = useCallback(
+    (
+      nextState: PersistedState,
+      options: { saveRollbackFrom?: PersistedState; rollbackFailureError?: string },
+    ): MutateActionResult => {
+      let previousRollbackRaw: string | null = null;
+      let hadPreviousRollback = false;
+      if (options.saveRollbackFrom) {
+        try {
+          previousRollbackRaw = storage.getItem(ROLLBACK_KEY);
+          hadPreviousRollback = previousRollbackRaw !== null;
+        } catch {
+          previousRollbackRaw = null;
+          hadPreviousRollback = false;
+        }
+        const savedRollback = saveRollbackSnapshot(storage, options.saveRollbackFrom);
+        if (!savedRollback) {
+          return {
+            ok: false,
+            error:
+              options.rollbackFailureError ??
+              'Could not save a rollback snapshot (browser storage is full or blocked). Export a JSON backup first.',
+          };
+        }
+      }
+
+      const persisted = persistStateWithCacheRetry(storage, nextState);
+      if (!persisted.ok) {
+        if (options.saveRollbackFrom) {
+          try {
+            if (hadPreviousRollback && previousRollbackRaw !== null) {
+              storage.setItem(ROLLBACK_KEY, previousRollbackRaw);
+            } else {
+              storage.removeItem(ROLLBACK_KEY);
+            }
+          } catch {
+            // Best-effort restore of previous rollback slot
+          }
+        }
+        setStorageWriteFailed(true);
         return {
           ok: false,
           error:
-            'Could not save a rollback snapshot (browser storage is full or blocked). Export a JSON backup first before importing.',
+            'Could not save changes to browser storage (quota exceeded or blocked). Your existing watchlist and settings were preserved.',
         };
       }
+
+      skipNextPersistRef.current = true;
+      stateRef.current = persisted.state;
+      setStorageWriteFailed(false);
+      if (options.saveRollbackFrom) {
+        setRollbackMeta({ savedAt: Date.now() });
+      }
+      setState(persisted.state);
+      return {
+        ok: true,
+        selectedSymbol: persisted.state.selectedSymbol,
+        settings: persisted.state.settings,
+        memoryOnly: !storagePersistent,
+        strippedCache: persisted.strippedCache,
+      };
+    },
+    [storage, storagePersistent],
+  );
+
+  const applyBackup = useCallback(
+    (payload: BackupPayload): MutateActionResult => {
+      const current = stateRef.current;
       const nextSelected = payload.selectedSymbol || payload.watchlist[0]?.symbol || 'META';
       const nextState: PersistedState = {
         version: 1,
@@ -356,11 +413,13 @@ export function useTrackerStore(routeSymbol?: string, extraSymbols: readonly str
         selectedSymbol: nextSelected,
         cachedQuotes: current.cachedQuotes,
       };
-      setRollbackMeta({ savedAt: Date.now() });
-      setState(nextState);
-      return { ok: true, selectedSymbol: nextSelected, settings: nextState.settings };
+      return commitDurableState(nextState, {
+        saveRollbackFrom: current,
+        rollbackFailureError:
+          'Could not save a rollback snapshot (browser storage is full or blocked). Export a JSON backup first before importing.',
+      });
     },
-    [storage],
+    [commitDurableState],
   );
 
   const restoreRollback = useCallback((): MutateActionResult => {
@@ -372,25 +431,18 @@ export function useTrackerStore(routeSymbol?: string, extraSymbols: readonly str
       ...snap.state,
       cachedQuotes: stateRef.current.cachedQuotes,
     };
-    setState(nextState);
-    return { ok: true, selectedSymbol: nextState.selectedSymbol, settings: nextState.settings };
-  }, [storage]);
+    return commitDurableState(nextState, {});
+  }, [storage, commitDurableState]);
 
   const resetAll = useCallback((): MutateActionResult => {
     const current = stateRef.current;
-    const saved = saveRollbackSnapshot(storage, current);
-    if (!saved) {
-      return {
-        ok: false,
-        error:
-          'Could not save a rollback snapshot (browser storage is full or blocked). Export a JSON backup first before resetting.',
-      };
-    }
     const nextState = createDefaultState(BUILD_WORKER_URL);
-    setRollbackMeta({ savedAt: Date.now() });
-    setState(nextState);
-    return { ok: true, selectedSymbol: nextState.selectedSymbol, settings: nextState.settings };
-  }, [storage]);
+    return commitDurableState(nextState, {
+      saveRollbackFrom: current,
+      rollbackFailureError:
+        'Could not save a rollback snapshot (browser storage is full or blocked). Export a JSON backup first before resetting.',
+    });
+  }, [commitDurableState]);
 
   // Synchronously guarantee mode-accurate quotes on mode transitions and first paint without leaking
   // synthetic Demo prices into live Worker mode or stale live cache into Demo mode.

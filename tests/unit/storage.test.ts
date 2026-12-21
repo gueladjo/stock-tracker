@@ -9,6 +9,7 @@ import {
   loadState,
   MAX_CACHED_QUOTES,
   moveWatchlistItem,
+  persistStateWithCacheRetry,
   pruneCachedQuotes,
   removeFromWatchlist,
   ROLLBACK_KEY,
@@ -146,7 +147,68 @@ describe('local persistence and JSON backup', () => {
     if (parsed.ok) {
       expect(parsed.payload.watchlist.map((w) => w.symbol)).toEqual(['M&M.NS', 'OFFICIALTRUMP-USD']);
       expect(parsed.payload.selectedSymbol).toBe('M&M.NS');
+      expect(parsed.droppedWatchlistCount).toBe(3);
     }
+
+    // Populated backup whose watchlist items are all invalid is rejected (AUD-014)
+    const allInvalid = parseBackupJson(
+      JSON.stringify({
+        app: 'stock-tracker',
+        version: 1,
+        watchlist: [{ symbol: 'BAD TICKER!' }, null],
+        selectedSymbol: 'META',
+      }),
+    );
+    expect(allInvalid.ok).toBe(false);
+
+    // Intentionally empty backup watchlist remains allowed
+    const emptyAllowed = parseBackupJson(
+      JSON.stringify({
+        app: 'stock-tracker',
+        version: 1,
+        watchlist: [],
+        selectedSymbol: 'META',
+      }),
+    );
+    expect(emptyAllowed.ok).toBe(true);
+    if (emptyAllowed.ok) {
+      expect(emptyAllowed.payload.watchlist).toEqual([]);
+      expect(emptyAllowed.droppedWatchlistCount).toBe(0);
+    }
+
+    // Durable persistence retries without cachedQuotes on quota error and fails when main write fails (AUD-003)
+    const cachedState = {
+      ...createDefaultState(),
+      cachedQuotes: { META: { ...getDemoQuote('META'), source: 'worker' as const } },
+    };
+    const quotaCacheStorage: StorageLike = (() => {
+      const m = new Map<string, string>();
+      return {
+        getItem: (k) => m.get(k) ?? null,
+        setItem: (k, v) => {
+          if (k === STORAGE_KEY && v.includes('"cachedQuotes":{"META"')) {
+            throw new Error('QuotaExceededError');
+          }
+          m.set(k, v);
+        },
+        removeItem: (k) => m.delete(k),
+      };
+    })();
+    const retried = persistStateWithCacheRetry(quotaCacheStorage, cachedState);
+    expect(retried.ok).toBe(true);
+    if (retried.ok) {
+      expect(retried.strippedCache).toBe(true);
+      expect(retried.state.cachedQuotes).toEqual({});
+    }
+
+    const alwaysFullStorage: StorageLike = {
+      getItem: () => null,
+      setItem: () => {
+        throw new Error('QuotaExceededError');
+      },
+      removeItem: () => {},
+    };
+    expect(persistStateWithCacheRetry(alwaysFullStorage, cachedState).ok).toBe(false);
 
     // Build 70 cached quotes and verify pruning retains priority symbols + freshest entries up to MAX_CACHED_QUOTES
     const manyQuotes: Record<string, ReturnType<typeof getDemoQuote>> = {};

@@ -1823,6 +1823,14 @@ button {
   font-weight: 500;
 }
 
+.backup-confirm {
+  margin-top: 10px;
+}
+
+.backup-confirm__actions {
+  margin-top: 8px;
+}
+
 .status-note--ok {
   color: var(--color-up);
 }
