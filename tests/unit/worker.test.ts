@@ -749,4 +749,123 @@ describe('Cloudflare Worker proxy', () => {
     expect(chartOut.chart?.points.length).toBe(2);
     expect(elapsedChart).toBeLessThan(1200);
   });
+
+  it('preserves missing regularTime and extended ticks across v7 and v8 fallback (AUD-006) and avoids pre-market open in EST/EDT (AUD-015)', async () => {
+    // 1. v7 normalization leaves regularTime undefined when Yahoo omits regularMarketTime
+    const v7NoRegTime = normalizeYahooQuoteRecord({
+      symbol: 'META',
+      quoteType: 'EQUITY',
+      marketState: 'POSTPOST',
+      regularMarketPrice: 100,
+      regularMarketPreviousClose: 98,
+      overnightMarketPrice: 112,
+      overnightMarketTime: Math.floor(Date.parse('2026-12-18T04:19:00Z') / 1000),
+    });
+    expect(v7NoRegTime?.regularTime).toBeUndefined();
+    expect(v7NoRegTime?.overnightPrice).toBe(112);
+
+    // 2. v8 fallback without regularMarketTime keeps the timestamped overnight tick instead of discarding it
+    const ovnSec = Math.floor(Date.parse('2026-12-18T04:19:00Z') / 1000); // 11:19 PM EST
+    const v8NoRegTimeFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.startsWith('https://fc.yahoo.com')) return new Response('', { status: 500 });
+      if (url.includes('/v8/finance/chart/META')) {
+        return jsonRes({
+          chart: {
+            result: [
+              {
+                meta: {
+                  symbol: 'META',
+                  shortName: 'Meta Platforms Inc',
+                  exchangeName: 'NMS',
+                  currency: 'USD',
+                  instrumentType: 'EQUITY',
+                  regularMarketPrice: 100,
+                  chartPreviousClose: 98,
+                },
+                timestamp: [ovnSec],
+                indicators: { quote: [{ close: [112] }] },
+              },
+            ],
+          },
+        });
+      }
+      return jsonRes({}, 404);
+    };
+    const v8OvnOut = await fetchYahooQuotes(['META'], v8NoRegTimeFetch, Date.parse('2026-12-18T04:20:00Z'), {
+      enrichFundamentals: false,
+    });
+    expect(v8OvnOut.quotes[0]?.regularTime).toBeUndefined();
+    expect(v8OvnOut.quotes[0]?.regularPrice).toBe(100);
+    expect(v8OvnOut.quotes[0]?.overnightPrice).toBe(112);
+    expect(v8OvnOut.quotes[0]?.overnightTime).toBe(ovnSec * 1000);
+
+    // 3. v8 fallback without currentTradingPeriod skips 08:00 ET pre-market open in both EST (winter) and EDT (summer)
+    const testMissingPeriodOpen = async (preIso: string, regIso: string) => {
+      const preSec = Math.floor(Date.parse(preIso) / 1000);
+      const regSec = Math.floor(Date.parse(regIso) / 1000);
+      const fetchMissingPeriod: typeof fetch = async (input) => {
+        const url = String(input);
+        if (url.startsWith('https://fc.yahoo.com')) return new Response('', { status: 500 });
+        return jsonRes({
+          chart: {
+            result: [
+              {
+                meta: {
+                  symbol: 'META',
+                  shortName: 'Meta Platforms Inc',
+                  exchangeName: 'NMS',
+                  currency: 'USD',
+                  instrumentType: 'EQUITY',
+                  regularMarketPrice: 101,
+                  chartPreviousClose: 95,
+                },
+                timestamp: [preSec, regSec],
+                indicators: { quote: [{ open: [96, 99], close: [97, 101] }] },
+              },
+            ],
+          },
+        });
+      };
+      const out = await fetchYahooQuotes(['META'], fetchMissingPeriod, Date.parse(regIso) + 60_000, {
+        enrichFundamentals: false,
+      });
+      expect(out.quotes[0]?.open).toBe(99);
+    };
+
+    // Winter EST: 08:00 EST = 13:00Z, 09:30 EST = 14:30Z
+    await testMissingPeriodOpen('2026-12-17T13:00:00Z', '2026-12-17T14:30:00Z');
+    // Summer EDT: 08:00 EDT = 12:00Z, 09:30 EDT = 13:30Z
+    await testMissingPeriodOpen('2026-07-15T12:00:00Z', '2026-07-15T13:30:00Z');
+
+    // 4. Pre-market-only bars without currentTradingPeriod leave open undefined
+    const preOnlySec = Math.floor(Date.parse('2026-07-15T12:00:00Z') / 1000); // 08:00 EDT
+    const preOnlyFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.startsWith('https://fc.yahoo.com')) return new Response('', { status: 500 });
+      return jsonRes({
+        chart: {
+          result: [
+            {
+              meta: {
+                symbol: 'META',
+                shortName: 'Meta Platforms Inc',
+                exchangeName: 'NMS',
+                currency: 'USD',
+                instrumentType: 'EQUITY',
+                regularMarketPrice: 100,
+                chartPreviousClose: 99,
+              },
+              timestamp: [preOnlySec],
+              indicators: { quote: [{ open: [96], close: [97] }] },
+            },
+          ],
+        },
+      });
+    };
+    const preOnlyOut = await fetchYahooQuotes(['META'], preOnlyFetch, preOnlySec * 1000 + 60_000, {
+      enrichFundamentals: false,
+    });
+    expect(preOnlyOut.quotes[0]?.open).toBeUndefined();
+  });
 });

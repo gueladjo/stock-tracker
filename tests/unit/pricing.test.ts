@@ -224,6 +224,124 @@ describe('resolveQuote headline 24h pricing', () => {
     expect(hintedOvernight.livePrice).toBe(718.4);
     expect(hintedOvernight.activeSession).toBe('overnight');
   });
+
+  it('keeps unknown regular trade time distinct from fetch time so timestamped overnight trades win without promoting stale extended ticks', () => {
+    const fetchNow = Date.parse('2026-12-18T04:20:00Z'); // Thu 11:20 PM EST (overnight)
+
+    // Missing regularTime + timestamped overnight trade 1 minute earlier -> overnight wins while preserving regularPrice/previousClose
+    const freshOvernight = resolveQuote(
+      {
+        symbol: 'META',
+        name: 'Meta Platforms Inc',
+        exchange: 'NASDAQ',
+        currency: 'USD',
+        assetClass: 'equity',
+        supports24h: true,
+        previousClose: 98,
+        regularPrice: 100,
+        regularTime: undefined,
+        overnightPrice: 112,
+        overnightTime: fetchNow - 60_000,
+        marketStateHint: 'POSTPOST',
+        source: 'worker',
+        fetchedAt: fetchNow,
+      },
+      fetchNow,
+    );
+    expect(freshOvernight.livePrice).toBe(112);
+    expect(freshOvernight.activeSession).toBe('overnight');
+    expect(freshOvernight.regularPrice).toBe(100);
+    expect(freshOvernight.previousClose).toBe(98);
+
+    // Same case without marketStateHint during overnight session -> timestamped overnight still wins
+    const unhintedOvernight = resolveQuote(
+      {
+        symbol: 'META',
+        name: 'Meta Platforms Inc',
+        exchange: 'NASDAQ',
+        currency: 'USD',
+        assetClass: 'equity',
+        supports24h: true,
+        previousClose: 98,
+        regularPrice: 100,
+        regularTime: undefined,
+        overnightPrice: 112,
+        overnightTime: fetchNow - 60_000,
+        source: 'worker',
+        fetchedAt: fetchNow,
+      },
+      fetchNow,
+    );
+    expect(unhintedOvernight.livePrice).toBe(112);
+    expect(unhintedOvernight.activeSession).toBe('overnight');
+
+    // Stale prior-day overnight trade (24h old) does NOT override regularPrice when regularTime is missing
+    const stalePriorDay = resolveQuote(
+      {
+        symbol: 'META',
+        name: 'Meta Platforms Inc',
+        exchange: 'NASDAQ',
+        currency: 'USD',
+        assetClass: 'equity',
+        supports24h: true,
+        previousClose: 98,
+        regularPrice: 100,
+        regularTime: undefined,
+        overnightPrice: 112,
+        overnightTime: fetchNow - 24 * 3600_000,
+        source: 'worker',
+        fetchedAt: fetchNow,
+      },
+      fetchNow,
+    );
+    expect(stalePriorDay.livePrice).toBe(100);
+    expect(stalePriorDay.activeSession).toBe('regular');
+
+    // During regular hours, a prior overnight trade does NOT beat un-timestamped regular
+    const middayNow = Date.parse('2026-12-17T16:30:00Z'); // Thu 11:30 AM EST
+    const regularHours = resolveQuote(
+      {
+        symbol: 'META',
+        name: 'Meta Platforms Inc',
+        exchange: 'NASDAQ',
+        currency: 'USD',
+        assetClass: 'equity',
+        supports24h: true,
+        previousClose: 98,
+        regularPrice: 105,
+        regularTime: undefined,
+        overnightPrice: 112,
+        overnightTime: Date.parse('2026-12-17T07:00:00Z'), // 2:00 AM EST earlier today
+        source: 'worker',
+        fetchedAt: middayNow,
+      },
+      middayNow,
+    );
+    expect(regularHours.livePrice).toBe(105);
+    expect(regularHours.activeSession).toBe('regular');
+
+    // When regularTime IS known and genuinely newer than overnightTime, regular wins
+    const newerRegular = resolveQuote(
+      {
+        symbol: 'META',
+        name: 'Meta Platforms Inc',
+        exchange: 'NASDAQ',
+        currency: 'USD',
+        assetClass: 'equity',
+        supports24h: true,
+        previousClose: 98,
+        regularPrice: 105,
+        regularTime: middayNow,
+        overnightPrice: 112,
+        overnightTime: middayNow - 3 * 3600_000,
+        source: 'worker',
+        fetchedAt: middayNow,
+      },
+      middayNow,
+    );
+    expect(newerRegular.livePrice).toBe(105);
+    expect(newerRegular.activeSession).toBe('regular');
+  });
 });
 
 describe('resolveRangePerformance and chart series alignment', () => {

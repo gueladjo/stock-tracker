@@ -21,7 +21,8 @@ export interface RawQuoteInput {
   regularPrice: number;
   regularChange?: number;
   regularChangePercent?: number;
-  regularTime: number;
+  /** Optional trade timestamp for the regular session; omitted when upstream does not provide one. */
+  regularTime?: number;
   previousClose: number;
 
   preMarketPrice?: number;
@@ -63,8 +64,46 @@ interface SessionCandidate {
   session: TradingSession;
   price: number;
   timestamp: number;
+  hasKnownTime: boolean;
   venueLabel: string;
   priority: number;
+}
+
+function isExtendedCandidateEligibleWithoutRegularTime(
+  candidate: SessionCandidate,
+  nowMs: number,
+  clockSession: TradingSession,
+  hinted: TradingSession | undefined,
+): boolean {
+  if (hinted === 'regular') return false;
+  const futureSlackMs = 5 * 60_000;
+  if (candidate.hasKnownTime && candidate.timestamp > nowMs + futureSlackMs) {
+    return false;
+  }
+
+  if (hinted === candidate.session) {
+    if (!candidate.hasKnownTime) return true;
+    const maxAgeMs = (clockSession === 'closed' ? 72 : 16) * 3600_000;
+    return nowMs - candidate.timestamp <= maxAgeMs;
+  }
+
+  if (!candidate.hasKnownTime) return false;
+  const ageMs = nowMs - candidate.timestamp;
+  if (clockSession === 'regular') return false;
+  if (clockSession === 'closed') {
+    return (candidate.session === 'overnight' || candidate.session === 'post') && ageMs <= 72 * 3600_000;
+  }
+  if (clockSession === 'overnight') {
+    return (candidate.session === 'overnight' || candidate.session === 'post') && ageMs <= 14 * 3600_000;
+  }
+  if (clockSession === 'post') {
+    return candidate.session === 'post' && ageMs <= 6 * 3600_000;
+  }
+  if (clockSession === 'pre') {
+    if (candidate.session === 'pre') return ageMs <= 6 * 3600_000;
+    if (candidate.session === 'overnight') return ageMs <= 10 * 3600_000;
+  }
+  return false;
 }
 
 function finitePositive(v: number | undefined): v is number {
@@ -134,8 +173,11 @@ export function resolveQuote(input: RawQuoteInput, nowMs: number = input.fetched
       : computeDelta(input.overnightPrice, input.regularPrice)
     : undefined;
 
+  const regularHasTime = finitePositive(input.regularTime);
+  const resolvedRegularTime = regularHasTime ? input.regularTime! : input.fetchedAt;
+
   let livePrice = input.regularPrice;
-  let liveTimestamp = input.regularTime;
+  let liveTimestamp = resolvedRegularTime;
   let activeSession: TradingSession;
   let venueLabel = input.exchange;
 
@@ -151,23 +193,26 @@ export function resolveQuote(input: RawQuoteInput, nowMs: number = input.fetched
   } else {
     // US Equity / ETF: pick the freshest session quote across overnight, post, pre, and regular.
     const hinted = normalizeMarketStateHint(input.marketStateHint);
-    const candidates: SessionCandidate[] = [
-      {
-        session: 'regular',
-        price: input.regularPrice,
-        timestamp: input.regularTime,
-        venueLabel: input.exchange,
-        priority: 1,
-      },
-    ];
+    const clockSession = classifyTradingSession(nowMs, input.assetClass);
+    const regularCandidate: SessionCandidate = {
+      session: 'regular',
+      price: input.regularPrice,
+      timestamp: resolvedRegularTime,
+      hasKnownTime: regularHasTime,
+      venueLabel: input.exchange,
+      priority: 1,
+    };
+
+    const extendedCandidates: SessionCandidate[] = [];
 
     if (finitePositive(input.preMarketPrice)) {
       const hasTime = finitePositive(input.preMarketTime);
       if (hasTime || hinted === 'pre') {
-        candidates.push({
+        extendedCandidates.push({
           session: 'pre',
           price: input.preMarketPrice,
-          timestamp: hasTime ? input.preMarketTime! : input.regularTime,
+          timestamp: hasTime ? input.preMarketTime! : resolvedRegularTime,
+          hasKnownTime: hasTime,
           venueLabel: `${input.exchange} Pre-market`,
           priority: 2,
         });
@@ -177,10 +222,11 @@ export function resolveQuote(input: RawQuoteInput, nowMs: number = input.fetched
     if (finitePositive(input.postMarketPrice)) {
       const hasTime = finitePositive(input.postMarketTime);
       if (hasTime || hinted === 'post') {
-        candidates.push({
+        extendedCandidates.push({
           session: 'post',
           price: input.postMarketPrice,
-          timestamp: hasTime ? input.postMarketTime! : input.regularTime,
+          timestamp: hasTime ? input.postMarketTime! : resolvedRegularTime,
+          hasKnownTime: hasTime,
           venueLabel: `${input.exchange} After-hours`,
           priority: 3,
         });
@@ -190,27 +236,34 @@ export function resolveQuote(input: RawQuoteInput, nowMs: number = input.fetched
     if (finitePositive(input.overnightPrice)) {
       const hasTime = finitePositive(input.overnightTime);
       if (hasTime || hinted === 'overnight') {
-        candidates.push({
+        extendedCandidates.push({
           session: 'overnight',
           price: input.overnightPrice,
-          timestamp: hasTime ? input.overnightTime! : (input.postMarketTime ?? input.regularTime),
+          timestamp: hasTime ? input.overnightTime! : (input.postMarketTime ?? resolvedRegularTime),
+          hasKnownTime: hasTime,
           venueLabel: 'Blue Ocean ATS · 23/5',
           priority: 4,
         });
       }
     }
 
-    candidates.sort((a, b) => {
-      if (b.timestamp !== a.timestamp) return b.timestamp - a.timestamp;
-      return b.priority - a.priority;
-    });
+    const candidates = regularHasTime
+      ? [regularCandidate, ...extendedCandidates]
+      : extendedCandidates.filter((c) =>
+          isExtendedCandidateEligibleWithoutRegularTime(c, nowMs, clockSession, hinted),
+        );
 
-    const winner = candidates[0]!;
+    const winner =
+      candidates.length > 0
+        ? [...candidates].sort((a, b) => {
+            if (b.timestamp !== a.timestamp) return b.timestamp - a.timestamp;
+            return b.priority - a.priority;
+          })[0]!
+        : regularCandidate;
+
     livePrice = winner.price;
     liveTimestamp = winner.timestamp;
     venueLabel = winner.venueLabel;
-
-    const clockSession = classifyTradingSession(nowMs, input.assetClass);
 
     // On weekends / closed windows, distinguish current market status ('closed') from the last trade's venue
     // even when upstream omits an explicit marketStateHint (such as Yahoo's v8 fallback).
@@ -258,7 +311,7 @@ export function resolveQuote(input: RawQuoteInput, nowMs: number = input.fetched
     regularPrice: input.regularPrice,
     regularChange: regDelta.change,
     regularChangePercent: regDelta.changePercent,
-    regularTime: input.regularTime,
+    regularTime: resolvedRegularTime,
     previousClose: prevClose,
 
     preMarketPrice: input.preMarketPrice,

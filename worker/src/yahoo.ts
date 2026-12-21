@@ -16,7 +16,7 @@ export interface NormalizedWorkerQuote {
   regularPrice: number;
   regularChange?: number;
   regularChangePercent?: number;
-  regularTime: number;
+  regularTime?: number;
   previousClose: number;
   preMarketPrice?: number;
   preMarketChange?: number;
@@ -251,7 +251,7 @@ async function parseJsonBody<T>(
 
 export function normalizeYahooQuoteRecord(
   raw: Record<string, unknown>,
-  nowMs = Date.now(),
+  _nowMs = Date.now(),
 ): NormalizedWorkerQuote | null {
   const symbol = typeof raw.symbol === 'string' ? raw.symbol.trim().toUpperCase() : '';
   const regularPrice = num(raw.regularMarketPrice);
@@ -295,7 +295,7 @@ export function normalizeYahooQuoteRecord(
     regularPrice,
     regularChange: num(raw.regularMarketChange),
     regularChangePercent: num(raw.regularMarketChangePercent),
-    regularTime: toMs(raw.regularMarketTime) ?? nowMs,
+    regularTime: toMs(raw.regularMarketTime),
     previousClose: positiveNum(raw.regularMarketPreviousClose) ?? regularPrice,
     preMarketPrice: positiveNum(raw.preMarketPrice),
     preMarketChange: num(raw.preMarketChange),
@@ -583,7 +583,7 @@ async function fetchCnbcFundamentals(
 async function fetchQuoteFromChartFallback(
   symbol: string,
   fetchFn: typeof fetch,
-  nowMs: number,
+  _nowMs: number,
   timeoutMs = YAHOO_DATA_TIMEOUT_MS,
 ): Promise<{ quote: NormalizedWorkerQuote | null; error?: string; notFound?: boolean }> {
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=1d&interval=5m&includePrePost=true`;
@@ -675,33 +675,56 @@ async function fetchQuoteFromChartFallback(
   }
 
   // Yahoo v8 chart meta omits `regularMarketOpen`; derive regular Open from the first regular bar.
+  // When `currentTradingPeriod` bounds are missing, fall back to the DST-aware Eastern Time classifier
+  // so pre-market bars are never misreported as the regular open.
   const isEquityLike = assetClass === 'equity' || assetClass === 'etf';
   const currentPeriod =
     meta.currentTradingPeriod && typeof meta.currentTradingPeriod === 'object'
-      ? (meta.currentTradingPeriod as { regular?: { start?: unknown } })
+      ? (meta.currentTradingPeriod as { regular?: { start?: unknown; end?: unknown } })
       : undefined;
   const regularStartSec = num(currentPeriod?.regular?.start);
+  const regularEndSec = num(currentPeriod?.regular?.end);
+
+  const isRegularBarSec = (epochSec: number): boolean => {
+    if (!isEquityLike) return true;
+    if (regularStartSec !== undefined) {
+      if (epochSec < regularStartSec) return false;
+      if (regularEndSec !== undefined && epochSec >= regularEndSec) return false;
+      return true;
+    }
+    const barMs = toMs(epochSec);
+    return barMs !== undefined && classifyWorkerEquitySession(barMs) === 'regular';
+  };
 
   let derivedOpen = positiveNum(meta.regularMarketOpen);
-  if (derivedOpen === undefined && opens.length > 0) {
-    for (let i = 0; i < timestamps.length; i++) {
-      const o = opens[i];
-      const t = timestamps[i];
-      if (typeof o !== 'number' || !Number.isFinite(o) || o <= 0 || typeof t !== 'number') continue;
-      if (isEquityLike && regularStartSec !== undefined && t < regularStartSec) continue;
+  let latestRegularBarTime: number | undefined;
+  for (let i = 0; i < timestamps.length; i++) {
+    const t = timestamps[i];
+    if (typeof t !== 'number' || !isRegularBarSec(t)) continue;
+    const o = opens[i];
+    if (derivedOpen === undefined && typeof o === 'number' && Number.isFinite(o) && o > 0) {
       derivedOpen = o;
-      break;
+    }
+    const c = closes[i];
+    if (typeof c === 'number' && Number.isFinite(c) && c > 0) {
+      latestRegularBarTime = toMs(t);
     }
   }
 
-  const regTime = toMs(meta.regularMarketTime) ?? nowMs;
-  const hasNewerTick =
-    isEquityLike && latestPrice !== undefined && latestTime !== undefined && latestTime > regTime;
+  const regTime = toMs(meta.regularMarketTime);
+  const effectiveRegTime = regTime ?? latestRegularBarTime;
   const latestSession =
-    hasNewerTick && latestTime !== undefined ? classifyWorkerEquitySession(latestTime) : null;
+    isEquityLike && latestTime !== undefined ? classifyWorkerEquitySession(latestTime) : null;
+  const hasNewerTick =
+    isEquityLike &&
+    latestPrice !== undefined &&
+    latestTime !== undefined &&
+    (effectiveRegTime !== undefined
+      ? latestTime > effectiveRegTime
+      : latestSession === 'pre' || latestSession === 'post' || latestSession === 'overnight');
 
   let resolvedRegularPrice = regularPrice;
-  let resolvedRegularTime = regTime;
+  let resolvedRegularTime = effectiveRegTime;
   let preMarketPrice: number | undefined;
   let preMarketTime: number | undefined;
   let postMarketPrice: number | undefined;

@@ -416,7 +416,7 @@ function normalizeWorkerQuoteItem(item: unknown, nowMs: number): Quote | null {
     regularPrice,
     regularChange: optFiniteNum(raw.regularChange),
     regularChangePercent: optFiniteNum(raw.regularChangePercent),
-    regularTime: optTimestampMs(raw.regularTime) ?? nowMs,
+    regularTime: optTimestampMs(raw.regularTime),
     previousClose: optPositiveNum(raw.previousClose) ?? regularPrice,
 
     preMarketPrice: optPositiveNum(raw.preMarketPrice),
