@@ -1,7 +1,10 @@
 import { defineConfig, devices } from '@playwright/test';
 
-// End-to-end tests run against the production build served by `vite preview`,
-// verifying the service worker, CSP, responsive desktop + mobile PWA layouts, and offline demo determinism.
+const E2E_DIST = 'node_modules/.cache/stock-tracker-e2e-dist';
+
+// End-to-end tests run against an isolated Demo production build served by `vite preview`,
+// verifying the service worker, CSP, responsive desktop + mobile PWA layouts, and offline demo determinism
+// without overwriting dist/ (which may bake .env.local VITE_WORKER_URL for deployment).
 export default defineConfig({
   testDir: 'tests/e2e',
   timeout: 60_000,
@@ -20,7 +23,7 @@ export default defineConfig({
     { name: 'mobile-chromium', use: { ...devices['Pixel 7'] } },
   ],
   webServer: {
-    command: 'npm run build && npm run preview -- --host 127.0.0.1 --port 4173 --strictPort',
+    command: `npx vite build --outDir ${E2E_DIST} && npx vite preview --outDir ${E2E_DIST} --host 127.0.0.1 --port 4173 --strictPort`,
     url: 'http://127.0.0.1:4173/',
     reuseExistingServer: false,
     timeout: 180_000,

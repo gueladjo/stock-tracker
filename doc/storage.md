@@ -40,6 +40,9 @@ Worker (or Kraken for supported crypto pairs) to fetch market data.
   fails.
 - `sanitizeWorkerUrl()` strips trailing slashes and permits only `http:` or `https:` URLs, rejecting
   unsafe schemes (`javascript:`, `data:`, etc.).
+- If `settings.workerUrl` is empty in persisted state and the build defines `VITE_WORKER_URL`,
+  `normalizeSettings()` backfills `workerUrl` with the build default while preserving the persisted
+  `dataMode` (fresh storage without saved settings boots directly into `'worker'` mode).
 - If `dataMode === 'worker'` but `workerUrl` is empty, `normalizeSettings()` downgrades `dataMode` to
   `'demo'` automatically.
 - `saveState()` catches storage quota errors safely and returns `boolean`.

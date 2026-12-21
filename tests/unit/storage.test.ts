@@ -64,6 +64,41 @@ describe('local persistence and JSON backup', () => {
     expect(sanitizeWorkerUrl('not a url')).toBe('');
   });
 
+  it('applies build-time Worker URL on fresh loads and backfills empty persisted workerUrl without changing dataMode', () => {
+    const buildUrl = 'https://stock-tracker-24h-proxy.example.workers.dev';
+    const freshStorage = makeMemoryStorage();
+    const fresh = loadState(freshStorage, buildUrl);
+    expect(fresh.settings.dataMode).toBe('worker');
+    expect(fresh.settings.workerUrl).toBe(buildUrl);
+
+    // Existing Demo state with blank workerUrl (e.g., saved before VITE_WORKER_URL was baked in)
+    // backfills the Worker URL for 1-tap activation while preserving the user's Demo mode.
+    const existingDemo = createDefaultState('');
+    saveState(freshStorage, existingDemo);
+    const reloaded = loadState(freshStorage, buildUrl);
+    expect(reloaded.settings.dataMode).toBe('demo');
+    expect(reloaded.settings.workerUrl).toBe(buildUrl);
+
+    // Custom persisted Worker URL takes precedence over build-time default.
+    const customUrl = 'https://custom-proxy.example.workers.dev';
+    saveState(freshStorage, {
+      ...existingDemo,
+      settings: { ...existingDemo.settings, dataMode: 'worker', workerUrl: customUrl },
+    });
+    const customLoaded = loadState(freshStorage, buildUrl);
+    expect(customLoaded.settings.dataMode).toBe('worker');
+    expect(customLoaded.settings.workerUrl).toBe(customUrl);
+
+    // Without a build-time Worker URL, worker mode with an empty URL still downgrades to demo.
+    saveState(freshStorage, {
+      ...existingDemo,
+      settings: { ...existingDemo.settings, dataMode: 'worker', workerUrl: '' },
+    });
+    const downgraded = loadState(freshStorage, '');
+    expect(downgraded.settings.dataMode).toBe('demo');
+    expect(downgraded.settings.workerUrl).toBe('');
+  });
+
   it('deduplicates, reorders, and removes watchlist items', () => {
     const base = createDefaultState().watchlist;
     const duped = addToWatchlist(base, fallbackTradableInfo('META'));

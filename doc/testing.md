@@ -38,8 +38,9 @@ functions so results are deterministic across timezones and offline environments
 
 ## End-to-end tests (`tests/e2e/tracker.spec.ts`)
 
-Playwright builds and serves `dist/` via `vite preview` (`playwright.config.ts`) so the built bundle,
-service worker, and CSP header are tested as deployed on GitHub Pages.
+Playwright builds an isolated Demo bundle into `node_modules/.cache/stock-tracker-e2e-dist` and
+serves it via `vite preview` (`playwright.config.ts`) so the built bundle, service worker, and CSP
+header are tested as deployed on GitHub Pages without overwriting `dist/`.
 
 On both `desktop-chromium` and `mobile-chromium`, the suite verifies:
 

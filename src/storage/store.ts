@@ -149,7 +149,8 @@ export function normalizeSettings(input: unknown, buildWorkerUrl = ''): AppSetti
   if (!input || typeof input !== 'object') return defaults;
   const obj = input as Record<string, unknown>;
 
-  const workerUrl = typeof obj.workerUrl === 'string' ? sanitizeWorkerUrl(obj.workerUrl) : defaults.workerUrl;
+  const savedWorkerUrl = typeof obj.workerUrl === 'string' ? sanitizeWorkerUrl(obj.workerUrl) : '';
+  const workerUrl = savedWorkerUrl || defaults.workerUrl;
   const rawMode = obj.dataMode;
   let dataMode: DataMode =
     typeof rawMode === 'string' && (VALID_DATA_MODES as readonly string[]).includes(rawMode)
