@@ -21,18 +21,22 @@ StockTracker 24h adapts the clean, high-contrast visual structure of Google Fina
   status pill, manual refresh button, Light/Dark toggle, and Settings trigger.
 - When a Cloudflare Worker or live crypto request fails, the status pill flips from green (`Live · Worker`)
   to red (`Worker Error`) or amber (`Worker Degraded`), and a prominent `role="alert"` callout banner
-  below the top bar explains the failure, shows a concrete fix hint (such as the exact `ALLOWED_ORIGINS`
-  value for the current browser origin), and provides **Retry**, **Settings**, and **Use Demo** buttons.
-- Search evaluates built-in catalog matches synchronously (supporting multiword token matching) so
-  pressing `Enter` on catalog entries resolves immediately without racing debounced Worker
-  `/api/search` requests; for non-catalog queries in Worker mode, pressing `Enter` while live search
-  is still in flight awaits `/api/search` instead of synthesizing a bogus custom ticker. Whole-word
-  company-name queries (e.g., `"apple"`, `"tesla"`) never synthesize fake US equities beside verified
-  matches; offline/degraded custom-ticker fallbacks are placed at the end and explicitly badged
-  `Custom ticker`. While Worker search is in flight or when a query (including unmatched multiword
-  queries) returns zero matches, the dropdown renders explicit `Searching live symbols…` /
-  `No matching symbols…` feedback instead of closing silently. If remote search fails (e.g., HTTP
-  `502`), local suggestions stay available with an inline status note.
+  below the top bar surfaces all active issues simultaneously (so a partial quote warning never hides
+  a chart failure or storage write warning), shows concrete fix hints (such as the exact
+  `ALLOWED_ORIGINS` value for the current browser origin), and provides **Retry**, **Settings**, and
+  **Use Demo** buttons.
+- Search evaluates built-in catalog matches synchronously (supporting multiword token matching) and
+  clears/cancels pending queries whenever the data provider or Worker URL changes so text typed under
+  a prior provider is never transmitted to a new Worker. Pressing `Enter` opens explicit keyboard
+  selections or exact matches immediately; for unresolved tickers or company names in Worker mode,
+  pressing `Enter` while live search is still in flight awaits `/api/search` (promoting exact remote
+  symbol matches ahead of local substring matches) and cancels obsolete submissions on edits or
+  navigation. Whole-word company-name queries (e.g., `"apple"`, `"tesla"`) never synthesize fake US
+  equities beside verified matches; offline/degraded custom-ticker fallbacks are placed at the end and
+  explicitly badged `Custom ticker`. While Worker search is in flight or when a query (including
+  unmatched multiword queries) returns zero matches, the dropdown renders explicit
+  `Searching live symbols…` / `No matching symbols…` feedback instead of closing silently. If remote
+  search fails (e.g., HTTP `502`), local suggestions stay available with an inline status note.
 
 ### Hero 24h quote (`HeroQuote.tsx`)
 
@@ -45,9 +49,10 @@ StockTracker 24h adapts the clean, high-contrast visual structure of Google Fina
     `vs 24h ref (…)`, or `vs UTC open (…)`.
   - On multi-day ranges (`5D`, `1M`, `6M`, `YTD`, `1Y`, `5Y`, `MAX`), switches the headline
     percentage, signed delta, period label (`past 5 days`, `past month`, `past 6 months`, `YTD`,
-    `past year`, `past 5 years`, `all time`), and baseline (`from <date> (<price>)`) to match the
-    selected period (showing an explicit loading or unavailable state instead of stale values while
-    a live range fetch is in flight).
+    `past year`, `past 5 years`, `all time`), and baseline (`from <date> (<price>)`, or including the
+    chart endpoint time when the headline quote lags the latest chart bar) to match the selected
+    period. Shows an explicit loading state while a live range fetch is in flight, and shows
+    `unavailable` rather than a sample return if the chart falls back to Demo data beside a live quote.
 - **Companion `1D` pill (multi-day ranges)**: Whenever a range other than `1D` is active, a compact
   interactive `1D` chip directly beneath the headline keeps today's / 24h change (`1D`, percentage,
   signed delta, and baseline) visible simultaneously and jumps back to `1D` when clicked.
@@ -72,7 +77,9 @@ StockTracker 24h adapts the clean, high-contrast visual structure of Google Fina
     Overnight traces in electric indigo (`--color-overnight`) with subtle gradient fill and a live
     endpoint dot.
 - Switching to a different symbol or range displays a loading state while a slow upstream chart is
-  in flight instead of rendering the previous asset's SVG under the new heading.
+  in flight instead of rendering the previous asset's SVG under the new heading. Whenever a live
+  quote falls back to an offline sample chart, the chart toolbar displays an explicit `Sample chart`
+  badge.
 - Horizontal dotted reference close line on `1D` aligns with the active quote's baseline (`Prev close`,
   `24h ref` for non-Kraken crypto, or `UTC open` for Kraken) so headline and 1D chart direction never
   disagree. On multi-day ranges, the final point aligns with a fresher same-source `livePrice` and

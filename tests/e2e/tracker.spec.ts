@@ -832,4 +832,361 @@ test.describe('StockTracker 24h production build', () => {
     await expect(page.getByTestId('hero-day-delta').locator('.day-delta-pill__pct')).toHaveClass(/text-up/);
     await expect(page.getByTestId('hero-day-delta')).toContainText('+20.00 24h');
   });
+
+  test('covers audit regressions: fallback chart separation, lagging quote alignment, durable import failure, backup provider isolation, damaged cache, fast Enter F, closing print, and Settings Test stability', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    // AUD-005: Corrupted cached quote lacking liveTimestamp must not blank the app on startup
+    await page.addInitScript(() => {
+      if (!window.sessionStorage.getItem('audit-seeded')) {
+        window.sessionStorage.setItem('audit-seeded', '1');
+        window.localStorage.setItem(
+          'stock-tracker:v1',
+          JSON.stringify({
+            version: 1,
+            watchlist: [
+              {
+                symbol: 'META',
+                name: 'Meta Platforms Inc',
+                exchange: 'NASDAQ',
+                assetClass: 'equity',
+                currency: 'USD',
+                supports24h: true,
+                addedAt: 1000,
+              },
+            ],
+            settings: {
+              dataMode: 'demo',
+              workerUrl: '',
+              refreshSeconds: 30,
+              theme: 'light',
+              showExtendedBands: true,
+              timezoneMode: 'et',
+            },
+            selectedSymbol: 'META',
+            cachedQuotes: {
+              META: { symbol: 'META', livePrice: 700, regularPrice: 700, source: 'worker' },
+            },
+          }),
+        );
+      }
+    });
+
+    await page.goto('/');
+    await expect(page.getByRole('heading', { name: 'Meta Platforms Inc' })).toBeVisible();
+
+    // AUD-004: Typing a Demo search and closing dropdown, then importing a Worker backup must prompt
+    // for the new Worker destination and NEVER send the earlier Demo search to that Worker.
+    const auditWorker = 'https://audit-verify.example.workers.dev';
+    const workerSearchQueries: string[] = [];
+    const tsClose = Date.parse('2026-12-17T21:00:00Z'); // 16:00 EST
+    const tsStart1Y = Date.parse('2025-12-18T21:00:00Z');
+    let fail1YChart = true;
+    let lagQuote = false;
+
+    await page.route(`${auditWorker}/**`, async (route) => {
+      const url = new URL(route.request().url());
+      const cors = { 'Access-Control-Allow-Origin': '*' };
+
+      if (url.pathname === '/api/health') {
+        await new Promise((r) => setTimeout(r, 250));
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          headers: cors,
+          body: JSON.stringify({
+            ok: true,
+            service: 'stock-tracker-24h-proxy',
+            version: '1.0.0',
+            upstreamOk: true,
+            upstreamSample: { symbol: 'AAPL', regularPrice: 250 },
+          }),
+        });
+        return;
+      }
+
+      if (url.pathname === '/api/search') {
+        const q = url.searchParams.get('q') ?? '';
+        workerSearchQueries.push(q);
+        await new Promise((r) => setTimeout(r, 120));
+        if (q.toUpperCase() === 'F') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            headers: cors,
+            body: JSON.stringify({
+              results: [
+                {
+                  symbol: 'F',
+                  name: 'Ford Motor Company',
+                  exchange: 'NYSE',
+                  assetClass: 'equity',
+                  currency: 'USD',
+                  supports24h: true,
+                },
+              ],
+            }),
+          });
+          return;
+        }
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          headers: cors,
+          body: JSON.stringify({ results: [] }),
+        });
+        return;
+      }
+
+      if (url.pathname === '/api/quotes') {
+        const syms = (url.searchParams.get('symbols') ?? '').split(',');
+        const quotes: Record<string, unknown>[] = [];
+        if (syms.includes('META')) {
+          quotes.push({
+            symbol: 'META',
+            name: 'Meta Platforms Inc',
+            exchange: 'NASDAQ',
+            currency: 'USD',
+            assetClass: 'equity',
+            supports24h: true,
+            previousClose: 100,
+            regularPrice: lagQuote ? 90 : 110,
+            regularTime: lagQuote ? tsClose - 5 * 60_000 : tsClose,
+          });
+        }
+        if (syms.includes('F')) {
+          quotes.push({
+            symbol: 'F',
+            name: 'Ford Motor Company',
+            exchange: 'NYSE',
+            currency: 'USD',
+            assetClass: 'equity',
+            supports24h: true,
+            previousClose: 10.5,
+            regularPrice: 11.0,
+            regularTime: tsClose,
+          });
+        }
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          headers: cors,
+          body: JSON.stringify({ quotes }),
+        });
+        return;
+      }
+
+      if (url.pathname === '/api/chart') {
+        const sym = url.searchParams.get('symbol') ?? 'META';
+        const range = url.searchParams.get('range') ?? '1D';
+        if (range === '1Y' && fail1YChart) {
+          await route.fulfill({
+            status: 502,
+            contentType: 'application/json',
+            headers: cors,
+            body: JSON.stringify({ error: 'Chart upstream 502', code: 'UPSTREAM_ERROR' }),
+          });
+          return;
+        }
+        if (range === '1Y') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            headers: cors,
+            body: JSON.stringify({
+              symbol: sym,
+              range: '1Y',
+              currency: 'USD',
+              previousClose: 100,
+              assetClass: 'equity',
+              points: [
+                { timestamp: tsStart1Y, price: 100 },
+                { timestamp: tsClose, price: 110 },
+              ],
+            }),
+          });
+          return;
+        }
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          headers: cors,
+          body: JSON.stringify({
+            symbol: sym,
+            range,
+            currency: 'USD',
+            previousClose: 100,
+            assetClass: 'equity',
+            points: [
+              { timestamp: tsClose - 5 * 60_000, price: 109 },
+              { timestamp: tsClose, price: 110 },
+              { timestamp: tsClose + 5 * 60_000, price: 111 },
+            ],
+          }),
+        });
+        return;
+      }
+      await route.fulfill({ status: 404, headers: cors });
+    });
+
+    const search = page.getByRole('combobox', { name: 'Search tradables' });
+    await search.click();
+    await search.fill('demo search example');
+    await search.press('Escape');
+
+    await page.getByRole('button', { name: 'Open settings' }).click();
+
+    // AUD-014: Populated backup with all-invalid entries is rejected without erasing watchlist
+    const fileInput = page.locator('input[type="file"]');
+    await fileInput.setInputFiles({
+      name: 'invalid-watchlist.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(
+        JSON.stringify({
+          app: 'stock-tracker',
+          version: 1,
+          watchlist: [{ symbol: 'BAD TICKER!' }, null],
+          selectedSymbol: 'META',
+        }),
+      ),
+    });
+    await expect(page.getByTestId('backup-status')).toContainText('no valid ticker symbols');
+
+    // AUD-004: Importing a backup that switches to a new Worker shows confirmation before applying
+    const workerBackupJson = JSON.stringify({
+      app: 'stock-tracker',
+      version: 1,
+      watchlist: [
+        {
+          symbol: 'META',
+          name: 'Meta Platforms Inc',
+          exchange: 'NASDAQ',
+          assetClass: 'equity',
+          currency: 'USD',
+          supports24h: true,
+          addedAt: 1000,
+        },
+      ],
+      settings: {
+        dataMode: 'worker',
+        workerUrl: auditWorker,
+        refreshSeconds: 0,
+        theme: 'light',
+        showExtendedBands: true,
+        timezoneMode: 'et',
+      },
+      selectedSymbol: 'META',
+    });
+    await fileInput.setInputFiles({
+      name: 'worker-backup.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(workerBackupJson),
+    });
+    await expect(page.getByTestId('backup-provider-confirm')).toContainText(auditWorker);
+    await page.getByRole('button', { name: 'Import & Use Backup Worker' }).click();
+    await expect(page.getByTestId('backup-status')).toContainText('Restored 1 watchlist items');
+
+    // AUD-016: Changing Theme while Test health check is in flight does NOT wedge Test button
+    const dialog = page.getByRole('dialog');
+    const testBtn = dialog.getByRole('button', { name: 'Test', exact: true });
+    await testBtn.click();
+    await expect(dialog.getByRole('button', { name: 'Testing…' })).toBeDisabled();
+    await dialog.getByLabel('Theme').selectOption('dark');
+    await expect(page.getByTestId('worker-test-status')).toContainText(
+      'Connected to stock-tracker-24h-proxy',
+    );
+    await expect(dialog.getByRole('button', { name: 'Test', exact: true })).toBeEnabled();
+    await dialog.getByLabel('Theme').selectOption('light');
+
+    // AUD-003: Rejecting main storage write after rollback write succeeds aborts import and preserves state
+    await page.evaluate(() => {
+      const orig = Storage.prototype.setItem;
+      (window as unknown as { __origSetItem?: typeof orig }).__origSetItem = orig;
+      Storage.prototype.setItem = function (k: string, v: string) {
+        if (k === 'stock-tracker:v1') throw new DOMException('Quota exceeded', 'QuotaExceededError');
+        return orig.call(this, k, v);
+      };
+    });
+    await fileInput.setInputFiles({
+      name: 'tsla-backup.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(
+        JSON.stringify({
+          app: 'stock-tracker',
+          version: 1,
+          watchlist: [
+            {
+              symbol: 'TSLA',
+              name: 'Tesla Inc',
+              exchange: 'NASDAQ',
+              assetClass: 'equity',
+              currency: 'USD',
+              supports24h: true,
+              addedAt: 2000,
+            },
+          ],
+          settings: {
+            dataMode: 'worker',
+            workerUrl: auditWorker,
+            refreshSeconds: 0,
+            theme: 'light',
+            showExtendedBands: true,
+            timezoneMode: 'et',
+          },
+          selectedSymbol: 'TSLA',
+        }),
+      ),
+    });
+    await expect(page.getByTestId('backup-status')).toContainText(
+      'Could not save changes to browser storage',
+    );
+    expect(page.url()).not.toContain('#/asset/TSLA');
+    await page.evaluate(() => {
+      const orig = (window as unknown as { __origSetItem?: typeof Storage.prototype.setItem }).__origSetItem;
+      if (orig) Storage.prototype.setItem = orig;
+    });
+
+    await page.keyboard.press('Escape');
+
+    // AUD-004 assertion: earlier closed Demo search was cleared and never sent to auditWorker
+    expect(workerSearchQueries).toEqual([]);
+
+    // AUD-012: Regular Only keeps the 15:55 + 16:00 ET closing print instead of showing empty state
+    await page.getByRole('button', { name: '24h Sessions: On' }).click();
+    await expect(page.getByTestId('chart-regular-empty')).toHaveCount(0);
+    await expect(page.locator('svg.chart-svg')).toBeVisible();
+    await page.getByRole('button', { name: 'Regular Only' }).click();
+
+    // AUD-001: With live META quote + missing peers + 1Y chart HTTP 502, period return is withheld,
+    // chart shows Sample chart badge, and alert banner surfaces the 502 chart error
+    await page.getByRole('tab', { name: '1Y' }).click();
+    await expect(page.getByTestId('hero-live-price')).toHaveText('110.00');
+    await expect(page.getByTestId('hero-live-delta')).toContainText('1Y change unavailable');
+    await expect(page.getByTestId('chart-fallback-badge')).toHaveText('Sample chart');
+    await expect(page.getByTestId('data-issue-banner')).toContainText('HTTP 502');
+
+    // AUD-002: When 1Y recovers and quote lags last bar (90 vs rising 100 -> 110 chart), headline
+    // agrees (+10.00% green) with the chart and distinguishes the chart endpoint time
+    fail1YChart = false;
+    lagQuote = true;
+    await page.getByRole('button', { name: 'Refresh prices' }).click();
+    await expect(page.getByTestId('hero-live-price')).toHaveText('90.00');
+    await expect(page.getByTestId('hero-live-pct')).toHaveClass(/pct-pill--up/);
+    await expect(page.getByTestId('hero-live-pct')).toContainText('10.00%');
+    await expect(page.getByTestId('hero-baseline')).toContainText('to 110.00');
+    await expect(page.locator('svg.chart-svg path[stroke="var(--color-up)"]').first()).toBeVisible();
+
+    // AUD-007: Fast Enter on "F" awaits live Worker search and opens F (never BZ=F)
+    await search.click();
+    await search.fill('F');
+    await search.press('Enter');
+    await expect(page.getByRole('heading', { name: 'Ford Motor Company' })).toBeVisible();
+    expect(page.url()).toContain('#/asset/F');
+    expect(workerSearchQueries).not.toContain('demo search example');
+
+    expect(pageErrors).toEqual([]);
+  });
 });

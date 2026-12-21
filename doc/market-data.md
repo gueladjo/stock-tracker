@@ -30,9 +30,11 @@ automatically.
    `regularPrice - regularChange` while preserving `open` (`Day open (UTC)`) so headline delta,
    stats (`24h ref`), and the `1D` chart dotted reference line always agree mathematically.
 2. **US Equities & ETFs**: evaluates all positive finite prices among `regularPrice`, `preMarketPrice`,
-   `postMarketPrice`, and `overnightPrice` with their timestamps. The candidate with the **newest
-   timestamp** wins `livePrice` and `activeSession` (tie-break priority: `overnight > post > pre >
-regular`).
+   `postMarketPrice`, and `overnightPrice` with their timestamps. Unknown `regularTime` stays distinct
+   from fetch time so timestamped, session-appropriate extended trades are not hidden behind retrieval
+   timestamps while stale prior-day ticks are ignored. When timestamps are present, the candidate with
+   the **newest timestamp** wins `livePrice` and `activeSession` (tie-break priority:
+   `overnight > post > pre > regular`).
 3. **24h change baseline**: `liveChange` and `liveChangePercent` are measured relative to
    `previousClose` so the headline percentage is always consistent with the chart's dotted previous
    close reference line.
@@ -40,9 +42,12 @@ regular`).
    always preserved so the UI displays both the live 24h price and the classic regular close.
 5. **Range performance resolution**: `resolveRangePerformance()` (`src/domain/pricing.ts`) keeps
    `1D` bound to `liveChange` / `liveChangePercent`, while `5D`–`MAX` compute period change and
-   percentage from the active chart's first point to the current `livePrice` (when quote and chart
-   share the same source) via `alignChartSeriesPoints()`. Stale or in-flight chart series report
-   `loading` rather than displaying a mismatched period delta.
+   percentage from the active chart's first point to the single resolved endpoint of
+   `alignChartSeriesPoints()` when quote and chart share the same source. Mismatched sources (such as
+   a live quote beside a Demo fallback chart) report `unavailable` rather than displaying a sample
+   return next to a live price, and when the headline quote timestamp lags the latest chart bar,
+   `HeroQuote` visibly distinguishes the chart endpoint timestamp. Stale or in-flight chart series
+   report `loading` rather than displaying a mismatched period delta.
 
 ## Data modes and providers
 
@@ -111,21 +116,26 @@ Massive/Polygon, and Twelve Data REST endpoints) blocks direct browser requests 
    and `lastDividendValue`/`dividendRate`/`trailingAnnualDividendRate` for quarterly dividends). If
    `v7` auth fails or is throttled, it falls back automatically to
    `query1.finance.yahoo.com/v8/finance/chart/{symbol}?range=1d&interval=5m&includePrePost=true`,
-   deriving `open` from the first regular-session chart bar, classifying any newer extended tick by
-   US Eastern Time (`pre`, `post`, or `overnight`), and enriching missing US equity/ETF fundamental
-   stats (`open`, `marketCap`, `peRatio`, `avgVolume`, `dividendYield`, `quarterlyDividend`) in
-   parallel via CNBC's public batch quote service. On weekends / closed windows, `resolveQuote()` sets
-   `activeSession: 'closed'` while preserving the last trade's price and session label. When Yahoo
-   reports HTTP `404` / `Not Found` for unknown symbols, `/api/quotes` returns `200 { quotes: [] }`
-   and `/api/chart` returns HTTP `404` (`code: 'NOT_FOUND'`); upstream network failures, non-JSON
-   responses, outages, or rate limits return HTTP `502` (`code: 'UPSTREAM_ERROR'`). The browser client
-   chunks `/api/quotes` requests into batches of at most 40 symbols so larger watchlists never
-   truncate silently.
+   deriving `open` from the first regular-session chart bar (falling back to the standalone DST-aware
+   Eastern Time classifier when `currentTradingPeriod` bounds are absent), classifying any newer
+   extended tick by US Eastern Time (`pre`, `post`, or `overnight`), and enriching missing US
+   equity/ETF fundamental stats (`open`, `marketCap`, `peRatio`, `avgVolume`, `dividendYield`,
+   `quarterlyDividend`) in parallel via CNBC's public batch quote service when sufficient request
+   budget remains. On weekends / closed windows, `resolveQuote()` sets `activeSession: 'closed'`
+   while preserving the last trade's price and session label. When Yahoo reports HTTP `404` /
+   `Not Found` for unknown symbols, `/api/quotes` returns `200 { quotes: [] }` and `/api/chart`
+   returns HTTP `404` (`code: 'NOT_FOUND'`); upstream network failures, non-JSON responses, outages,
+   or rate limits return HTTP `502` (`code: 'UPSTREAM_ERROR'`). The browser client chunks `/api/quotes`
+   requests into batches of at most 40 symbols and collects batch outcomes independently so one failed
+   batch never discards successful quotes from other batches.
 2. **Charts**: Queries `v8/finance/chart/{symbol}` with `includePrePost=true` on `1D`/`5D`. On `1D`
-   equity/ETF charts, if the quote endpoint reports a newer `overnightPrice` timestamp than the last
-   chart bar, that overnight tick is appended to the series, and `computeSessionBands()` / `PriceChart`
-   attribute the post-to-overnight transition to the `overnight` band and curve so stitched overnight
-   action renders visibly.
+   equity/ETF charts, verified `16:00` ET regular closing prints are tagged `session: 'regular'` (and
+   also preserved via quote metadata during alignment) so `Regular Only` retains the closing print; if
+   remaining request budget permits and the quote endpoint reports a newer `overnightPrice` timestamp
+   than the last chart bar, that overnight tick is appended to the series, and `computeSessionBands()`
+   / `PriceChart` attribute the post-to-overnight transition to the `overnight` band and curve so
+   stitched overnight action renders visibly. The Worker client validates response `symbol`, `range`,
+   and usable points before constructing a `ChartSeries`, rejecting mismatches with `INVALID_RESPONSE`.
 3. **CORS allowlist & exception safety**: Controlled by `ALLOWED_ORIGINS` in `worker/wrangler.toml`
    (comma-separated origins or `*`, including `127.0.0.1` and `localhost` for ports `4173`/`5173`).
    Disallowed origins receive HTTP `403`; direct `GET /` and `/api/health` checks with no `Origin`
@@ -134,9 +144,11 @@ Massive/Polygon, and Twelve Data REST endpoints) blocks direct browser requests 
    never hides errors behind an opaque CORS failure.
 4. **Client & upstream timeouts / cancellation**: Both `src/data/providers/worker.ts` and
    `src/data/providers/kraken.ts` enforce a 10s request timeout and honor `AbortSignal` cancellation
-   from React effects on symbol/range switches and re-polls. Inside `worker/src/yahoo.ts`, upstream
-   cookie/crumb auth times out at 3.5s and Yahoo data requests at 6.5s so `v8` fallback completes
-   within the client's 10s budget. Worker errors map `403`, `404`, `502/503/429`, timeouts, invalid
-   JSON, and network/CORS errors into structured `WorkerRequestError` / `DataIssue` objects with
-   plain-English titles and recovery hints. Settings' **Test** button probes `/api/health?probe=1`
-   to verify both Worker reachability and live Yahoo upstream health in one step.
+   from React effects all the way through consuming response and error bodies. Inside
+   `worker/src/yahoo.ts`, every request shares an 8.5s deadline budget (keeping timeouts active through
+   body and crumb reads) that reserves 3.5s for `v8` fallback across stalled auth/`v7` retries and caps
+   or skips optional CNBC enrichment and `1D` chart stitching when remaining budget is tight. Worker
+   errors map `403`, `404`, `502/503/429`, timeouts, invalid JSON, and network/CORS errors into
+   structured `WorkerRequestError` / `DataIssue` objects with plain-English titles and recovery hints.
+   Settings' **Test** button probes `/api/health?probe=1` to verify both Worker reachability and live
+   Yahoo upstream health in one step.
