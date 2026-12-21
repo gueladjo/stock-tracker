@@ -1189,4 +1189,87 @@ test.describe('StockTracker 24h production build', () => {
 
     expect(pageErrors).toEqual([]);
   });
+
+  test('reorders Following tickers via drag-and-drop and keyboard handle, cancels on Escape, persists across reload, and removes in Edit mode', async ({
+    page,
+    isMobile,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.goto('/');
+    await expect(page.getByRole('heading', { name: 'Meta Platforms Inc' })).toBeVisible();
+
+    if (isMobile) {
+      await page.getByRole('button', { name: 'Following' }).last().click();
+    }
+
+    const followingList = page.getByTestId('following-list');
+    await expect(followingList).toBeVisible();
+
+    const readOrder = () => followingList.locator('.ticker-row__sym').allTextContents();
+    const initialOrder = await readOrder();
+    expect(initialOrder.slice(0, 3)).toEqual(['META', 'NVDA', 'AAPL']);
+
+    // 1. Drag AAPL (index 2) to the top (index 0) using its drag handle without switching the active asset
+    const aaplHandle = page.getByTestId('drag-handle-AAPL');
+    const metaRow = followingList.locator('li').first();
+    const aaplBox = await aaplHandle.boundingBox();
+    const metaBox = await metaRow.boundingBox();
+    expect(aaplBox).not.toBeNull();
+    expect(metaBox).not.toBeNull();
+    if (aaplBox && metaBox) {
+      await page.mouse.move(aaplBox.x + aaplBox.width / 2, aaplBox.y + aaplBox.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(aaplBox.x + aaplBox.width / 2, metaBox.y + 8, { steps: 10 });
+      await expect(followingList).toHaveClass(/ticker-list--dragging/);
+      await page.mouse.up();
+    }
+
+    await expect.poll(readOrder).toEqual(['AAPL', 'META', 'NVDA', ...initialOrder.slice(3)]);
+    // Active route stays on META (drag does not accidentally select the dragged row)
+    expect(page.url()).not.toContain('#/asset/AAPL');
+
+    // 2. Pressing Escape cancels an in-progress drag without changing order
+    const nvdaHandle = page.getByTestId('drag-handle-NVDA');
+    const nvdaBox = await nvdaHandle.boundingBox();
+    const topBox = await followingList.locator('li').first().boundingBox();
+    expect(nvdaBox).not.toBeNull();
+    expect(topBox).not.toBeNull();
+    if (nvdaBox && topBox) {
+      await page.mouse.move(nvdaBox.x + nvdaBox.width / 2, nvdaBox.y + nvdaBox.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(nvdaBox.x + nvdaBox.width / 2, topBox.y + 6, { steps: 8 });
+      await expect(followingList).toHaveClass(/ticker-list--dragging/);
+      await page.keyboard.press('Escape');
+      await expect(followingList).not.toHaveClass(/ticker-list--dragging/);
+      await page.mouse.up();
+    }
+    expect(await readOrder()).toEqual(['AAPL', 'META', 'NVDA', ...initialOrder.slice(3)]);
+
+    // 3. Keyboard reordering on the focused drag handle (ArrowUp moves NVDA above META)
+    await nvdaHandle.focus();
+    await page.keyboard.press('ArrowUp');
+    await expect.poll(readOrder).toEqual(['AAPL', 'NVDA', 'META', ...initialOrder.slice(3)]);
+
+    // 4. Reload verifies the reordered watchlist persisted to localStorage
+    await page.reload();
+    if (isMobile) {
+      await page.getByRole('button', { name: 'Following' }).last().click();
+    }
+    await expect.poll(readOrder).toEqual(['AAPL', 'NVDA', 'META', ...initialOrder.slice(3)]);
+
+    // 5. Edit mode shows Drag to reorder hint, exposes remove buttons without legacy arrow buttons
+    await page.getByRole('button', { name: 'Edit', exact: true }).click();
+    await expect(page.getByText('Drag to reorder')).toBeVisible();
+    await expect(page.getByRole('button', { name: /^Move .* up$/ })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /^Move .* down$/ })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Remove NVDA from watchlist' }).click();
+    await expect.poll(readOrder).toEqual(['AAPL', 'META', ...initialOrder.slice(3)]);
+
+    await page.getByRole('button', { name: 'Done', exact: true }).click();
+    await expect(page.getByText('24h prices')).toBeVisible();
+
+    expect(pageErrors).toEqual([]);
+  });
 });

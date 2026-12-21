@@ -95,8 +95,13 @@ StockTracker 24h adapts the clean, high-contrast visual structure of Google Fina
   name; right column stacks the prominent high-contrast tabular 24h price (compact currency prefix for
   major currencies, code suffix for non-symbol currencies, bare numerals for indices/FX) directly above
   a compact uniform-width signed percentage pill (`+2.07%` / `-0.90%`).
-- **`Following` tab**: Displays every followed symbol with live 24h pricing. `Edit` mode hides the
-  right-hand quote column and exposes move-up (`↑`), move-down (`↓`), and remove (`×`) controls.
+- **`Following` tab**: Displays every followed symbol with live 24h pricing. Whenever 2 or more
+  symbols are followed, each row provides a left 6-dot drag grip for smooth pointer-based
+  drag-and-drop reordering (also draggable directly from any row with a mouse, and keyboard-sortable
+  via `ArrowUp` / `ArrowDown` / `Home` / `End` when the drag grip is focused, with `Escape` canceling
+  an in-progress drag and `aria-live` announcements). `Edit` mode hides the right-hand quote column,
+  switches the header hint to `Drag to reorder`, disables row navigation while organizing, and exposes
+  remove (`×`) controls.
 - **`Related` tab**: Lists curated peer symbols for the active asset (e.g., `META` → `AMZN`, `MSFT`,
   `NVDA`, `AAPL`, `GOOGL`, `TSLA`) plus category filter chips (`Related`, `US 23/5`, `ETFs`, `Crypto`,
   `Commodities`, `FX`, `Indices`) and one-click `+` / `✓` follow buttons. Switching to any category

@@ -370,7 +370,7 @@ function TrackerWorkspace() {
             onDiscoverFilterChange={setDiscoverFilter}
             onSelectSymbol={handleSelectSymbol}
             onToggleFollow={store.toggleFollow}
-            onReorder={store.reorderAsset}
+            onReorder={store.reorderWatchlist}
             onRequestAdd={handleRequestAdd}
           />
         </div>

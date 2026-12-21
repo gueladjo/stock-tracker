@@ -811,6 +811,10 @@ button {
   .ticker-row__change--skeleton {
     animation: none;
   }
+
+  .ticker-row--sorting {
+    transition: none;
+  }
 }
 
 .hero__delta-text {
@@ -1368,7 +1372,13 @@ button {
   padding: 0;
 }
 
+.ticker-list--dragging {
+  user-select: none;
+  cursor: grabbing;
+}
+
 .ticker-row {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -1376,7 +1386,11 @@ button {
   transition: background 0.12s ease;
 }
 
-.ticker-row:hover:not(.ticker-row--selected) {
+.ticker-row--draggable {
+  gap: 2px;
+}
+
+.ticker-row:hover:not(.ticker-row--selected):not(.ticker-row--dragging):not(.ticker-row--sorting) {
   background: var(--bg-surface-hover);
   border-radius: 10px;
   border-bottom-color: transparent;
@@ -1387,7 +1401,8 @@ button {
 }
 
 .ticker-row:has(+ .ticker-row--selected),
-.ticker-row:has(+ .ticker-row:hover) {
+.ticker-row:has(+ .ticker-row:hover:not(.ticker-row--sorting)),
+.ticker-row:has(+ .ticker-row--dragging) {
   border-bottom-color: transparent;
 }
 
@@ -1395,6 +1410,70 @@ button {
   background: var(--accent-soft);
   border-radius: 10px;
   border-bottom-color: transparent;
+}
+
+.ticker-row--sorting {
+  transition: transform 180ms cubic-bezier(0.2, 0, 0, 1);
+  pointer-events: none;
+}
+
+.ticker-row--dragging {
+  z-index: 10;
+  background: var(--bg-elevated);
+  border-radius: 10px;
+  border-bottom-color: transparent;
+  box-shadow:
+    0 0 0 1.5px var(--accent),
+    var(--shadow-md);
+  cursor: grabbing;
+  transition:
+    box-shadow 0.12s ease,
+    background 0.12s ease;
+}
+
+.ticker-row--dragging .ticker-row__main {
+  cursor: grabbing;
+}
+
+.ticker-row__drag-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 24px;
+  align-self: stretch;
+  padding: 0;
+  margin-left: 2px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-muted);
+  opacity: 0.42;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  transition:
+    opacity 0.14s ease,
+    color 0.14s ease,
+    background 0.14s ease;
+}
+
+.ticker-row:hover .ticker-row__drag-handle,
+.ticker-row__drag-handle:focus-visible,
+.ticker-row--editing .ticker-row__drag-handle {
+  opacity: 0.92;
+  color: var(--text-secondary);
+}
+
+.ticker-row__drag-handle:hover {
+  color: var(--text-primary);
+  background: var(--bg-surface-hover);
+}
+
+.ticker-row--dragging .ticker-row__drag-handle {
+  opacity: 1;
+  color: var(--accent);
+  cursor: grabbing;
 }
 
 .ticker-row__main {
@@ -1408,6 +1487,19 @@ button {
   border: none;
   text-align: left;
   padding: 10px 8px;
+}
+
+.ticker-row--draggable .ticker-row__main {
+  padding-left: 4px;
+}
+
+.ticker-row__main--static {
+  cursor: default;
+  user-select: none;
+}
+
+.ticker-row--draggable .ticker-row__main--static {
+  cursor: grab;
 }
 
 .ticker-row__info {
@@ -1919,6 +2011,20 @@ button {
 
   .ticker-row__main {
     padding: 12px 10px;
+  }
+
+  .ticker-row--draggable .ticker-row__main {
+    padding-left: 4px;
+  }
+
+  .ticker-row__drag-handle {
+    width: 30px;
+    opacity: 0.65;
+  }
+
+  .ticker-row--editing .ticker-row__drag-handle {
+    width: 34px;
+    opacity: 0.95;
   }
 
   .ticker-row__sym {

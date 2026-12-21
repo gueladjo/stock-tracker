@@ -500,6 +500,29 @@ export function removeFromWatchlist(watchlist: readonly WatchlistItem[], symbol:
   return watchlist.filter((item) => item.symbol !== target);
 }
 
+export function reorderWatchlist(
+  watchlist: readonly WatchlistItem[],
+  fromIndex: number,
+  toIndex: number,
+): WatchlistItem[] {
+  if (
+    !Number.isInteger(fromIndex) ||
+    !Number.isInteger(toIndex) ||
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= watchlist.length ||
+    toIndex >= watchlist.length ||
+    fromIndex === toIndex
+  ) {
+    return [...watchlist];
+  }
+  const next = [...watchlist];
+  const [moved] = next.splice(fromIndex, 1);
+  if (!moved) return [...watchlist];
+  next.splice(toIndex, 0, moved);
+  return next;
+}
+
 export function moveWatchlistItem(
   watchlist: readonly WatchlistItem[],
   symbol: string,
@@ -509,10 +532,5 @@ export function moveWatchlistItem(
   const idx = watchlist.findIndex((item) => item.symbol === target);
   if (idx === -1) return [...watchlist];
   const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
-  if (swapIdx < 0 || swapIdx >= watchlist.length) return [...watchlist];
-  const next = [...watchlist];
-  const current = next[idx]!;
-  next[idx] = next[swapIdx]!;
-  next[swapIdx] = current;
-  return next;
+  return reorderWatchlist(watchlist, idx, swapIdx);
 }

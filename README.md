@@ -23,7 +23,7 @@ quotes and charts.
   - Dotted previous-close reference line and mouse/touch crosshair tooltip with session labels.
 - **Multi-asset coverage**: US equities & ETFs (23/5), Crypto (24/7), Indices, FX (24/5), and
   Commodities (24/5), plus arbitrary custom ticker lookup.
-- **Watchlist & discovery**: `Following` tab (search, add, remove, keyboard/touch reorder) and
+- **Watchlist & discovery**: `Following` tab (search, add, remove, drag-and-drop & keyboard reorder) and
   `Related` tab with peer suggestions and asset-class filters.
 - **Key stats grid**: Open, High, Low, Previous Close, Market Cap, P/E Ratio, 52-week High/Low,
   Volume, Average Volume, and Dividend Yield (adapts cleanly per asset class).

@@ -18,10 +18,10 @@ import {
   createSafeBrowserStorage,
   loadRollbackSnapshot,
   loadState,
-  moveWatchlistItem,
   persistStateWithCacheRetry,
   pruneCachedQuotes,
   removeFromWatchlist,
+  reorderWatchlist,
   ROLLBACK_KEY,
   saveRollbackSnapshot,
   STORAGE_KEY,
@@ -59,7 +59,7 @@ export interface TrackerStore {
   followAsset: (info: TradableInfo) => void;
   unfollowAsset: (symbol: string) => void;
   toggleFollow: (info: TradableInfo) => void;
-  reorderAsset: (symbol: string, direction: 'up' | 'down') => void;
+  reorderWatchlist: (fromIndex: number, toIndex: number) => void;
   updateSettings: (patch: Partial<AppSettings>) => void;
   refreshNow: () => void;
   applyBackup: (payload: BackupPayload) => MutateActionResult;
@@ -316,10 +316,10 @@ export function useTrackerStore(routeSymbol?: string, extraSymbols: readonly str
     });
   }, []);
 
-  const reorderAsset = useCallback((symbol: string, direction: 'up' | 'down') => {
+  const reorderWatchlistItems = useCallback((fromIndex: number, toIndex: number) => {
     setState((prev) => ({
       ...prev,
-      watchlist: moveWatchlistItem(prev.watchlist, symbol, direction),
+      watchlist: reorderWatchlist(prev.watchlist, fromIndex, toIndex),
     }));
   }, []);
 
@@ -525,7 +525,7 @@ export function useTrackerStore(routeSymbol?: string, extraSymbols: readonly str
     followAsset,
     unfollowAsset,
     toggleFollow,
-    reorderAsset,
+    reorderWatchlist: reorderWatchlistItems,
     updateSettings,
     refreshNow,
     applyBackup,

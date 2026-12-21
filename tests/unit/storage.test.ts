@@ -12,6 +12,7 @@ import {
   persistStateWithCacheRetry,
   pruneCachedQuotes,
   removeFromWatchlist,
+  reorderWatchlist,
   ROLLBACK_KEY,
   sanitizeWorkerUrl,
   saveRollbackSnapshot,
@@ -107,6 +108,21 @@ describe('local persistence and JSON backup', () => {
     const moved = moveWatchlistItem(base, 'NVDA', 'up');
     expect(moved[0]?.symbol).toBe('NVDA');
     expect(moved[1]?.symbol).toBe('META');
+
+    const draggedDown = reorderWatchlist(base, 0, 3);
+    expect(draggedDown.map((w) => w.symbol).slice(0, 4)).toEqual([
+      base[1]!.symbol,
+      base[2]!.symbol,
+      base[3]!.symbol,
+      base[0]!.symbol,
+    ]);
+    const draggedUp = reorderWatchlist(draggedDown, 3, 0);
+    expect(draggedUp.map((w) => w.symbol)).toEqual(base.map((w) => w.symbol));
+    // Out-of-bounds, same-index, and non-integer moves are safe no-ops
+    expect(reorderWatchlist(base, 2, 2).map((w) => w.symbol)).toEqual(base.map((w) => w.symbol));
+    expect(reorderWatchlist(base, -1, 2).map((w) => w.symbol)).toEqual(base.map((w) => w.symbol));
+    expect(reorderWatchlist(base, 0, 99).map((w) => w.symbol)).toEqual(base.map((w) => w.symbol));
+    expect(reorderWatchlist(base, 0.5, 2).map((w) => w.symbol)).toEqual(base.map((w) => w.symbol));
 
     const removed = removeFromWatchlist(moved, 'NVDA');
     expect(removed.some((w) => w.symbol === 'NVDA')).toBe(false);
