@@ -1,23 +1,39 @@
 import {
   formatPercent,
   formatPrice,
+  formatRangeBaselineDate,
   formatSignedChange,
   formatTimestamp,
+  rangePeriodLabel,
   symbolBadgeColor,
   symbolMonogram,
 } from '@/domain/format';
+import { resolveRangePerformance } from '@/domain/pricing';
 import { assetClassLabel, isSessionActive, sessionDisplayLabel } from '@/domain/sessions';
-import type { Quote, TimezoneMode, TradableInfo } from '@/domain/types';
+import type { ChartRange, ChartSeries, Quote, TimezoneMode, TradableInfo } from '@/domain/types';
 
 interface HeroQuoteProps {
   quote: Quote;
+  activeRange: ChartRange;
+  chart?: ChartSeries;
+  chartStale?: boolean;
   isFollowing: boolean;
   timezoneMode: TimezoneMode;
   onToggleFollow: (info: TradableInfo) => void;
+  onSelectRange?: (range: ChartRange) => void;
 }
 
-export function HeroQuote({ quote, isFollowing, timezoneMode, onToggleFollow }: HeroQuoteProps) {
-  const isUp = quote.liveChange >= 0;
+export function HeroQuote({
+  quote,
+  activeRange,
+  chart,
+  chartStale = false,
+  isFollowing,
+  timezoneMode,
+  onToggleFollow,
+  onSelectRange,
+}: HeroQuoteProps) {
+  const dayUp = quote.liveChange >= 0;
   const regUp = quote.regularChange >= 0;
   const badgeColor = symbolBadgeColor(quote.symbol);
   const monogram = symbolMonogram(quote.symbol);
@@ -31,19 +47,46 @@ export function HeroQuote({ quote, isFollowing, timezoneMode, onToggleFollow }: 
   const isExtendedHeadline =
     quote.activeSession === 'overnight' || quote.activeSession === 'post' || quote.activeSession === 'pre';
 
-  const baselinePriceText = formatPrice(quote.previousClose, quote.assetClass);
-  const baselineLabel =
+  const dayPeriodLabel =
     quote.source === 'kraken'
-      ? `vs UTC open (${baselinePriceText})`
+      ? 'today'
       : quote.assetClass === 'crypto'
-        ? `vs 24h ref (${baselinePriceText})`
-        : `vs prev close (${baselinePriceText})`;
-  const baselineTooltip =
+        ? '24h'
+        : isExtendedHeadline
+          ? '24h'
+          : 'today';
+
+  const dayBaselinePriceText = formatPrice(quote.previousClose, quote.assetClass);
+  const dayBaselineLabel =
     quote.source === 'kraken'
-      ? `Headline change is measured from 00:00 UTC open (${baselinePriceText} ${quote.currency})`
+      ? `vs UTC open (${dayBaselinePriceText})`
       : quote.assetClass === 'crypto'
-        ? `Headline change is measured from the 24h reference baseline (${baselinePriceText} ${quote.currency})`
-        : `Headline change is measured from the previous regular close (${baselinePriceText} ${quote.currency})`;
+        ? `vs 24h ref (${dayBaselinePriceText})`
+        : `vs prev close (${dayBaselinePriceText})`;
+  const dayBaselineTooltip =
+    quote.source === 'kraken'
+      ? `1D change is measured from 00:00 UTC open (${dayBaselinePriceText} ${quote.currency})`
+      : quote.assetClass === 'crypto'
+        ? `24h change is measured from the 24h reference baseline (${dayBaselinePriceText} ${quote.currency})`
+        : `1D change is measured from the previous regular close (${dayBaselinePriceText} ${quote.currency})`;
+
+  const isMultiDayRange = activeRange !== '1D';
+  const rangePerf = resolveRangePerformance(quote, activeRange, chart, chartStale);
+  const periodLabel = isMultiDayRange ? rangePeriodLabel(activeRange) : dayPeriodLabel;
+
+  let baselineLabel = dayBaselineLabel;
+  let baselineTooltip = dayBaselineTooltip;
+  if (isMultiDayRange && rangePerf.status === 'ready') {
+    const startPriceText = formatPrice(rangePerf.baselinePrice, quote.assetClass);
+    const startDateText =
+      rangePerf.baselineTimestamp !== undefined
+        ? formatRangeBaselineDate(rangePerf.baselineTimestamp, activeRange, timezoneMode, quote.liveTimestamp)
+        : undefined;
+    baselineLabel = startDateText ? `from ${startDateText} (${startPriceText})` : `from ${startPriceText}`;
+    baselineTooltip = startDateText
+      ? `${activeRange} change is measured from ${startDateText} (${startPriceText} ${quote.currency})`
+      : `${activeRange} change is measured from ${startPriceText} ${quote.currency}`;
+  }
 
   const handleFollow = () => {
     onToggleFollow({
@@ -97,31 +140,68 @@ export function HeroQuote({ quote, isFollowing, timezoneMode, onToggleFollow }: 
         </div>
 
         <div className="hero__delta-group">
-          <span
-            className={`pct-pill ${isUp ? 'pct-pill--up' : 'pct-pill--down'}`}
-            data-testid="hero-live-pct"
-          >
-            <span aria-hidden="true">{isUp ? '↑' : '↓'}</span>
-            {formatPercent(quote.liveChangePercent)}
-          </span>
-          <span
-            className={`hero__delta-text ${isUp ? 'text-up' : 'text-down'}`}
-            data-testid="hero-live-delta"
-          >
-            {formatSignedChange(quote.liveChange, quote.assetClass, quote.livePrice)}{' '}
-            {quote.source === 'kraken'
-              ? 'today'
-              : quote.assetClass === 'crypto'
-                ? '24h'
-                : isExtendedHeadline
-                  ? '24h'
-                  : 'today'}
-          </span>
-          <span className="hero__baseline" data-testid="hero-baseline" title={baselineTooltip}>
-            {baselineLabel}
-          </span>
+          {rangePerf.status === 'ready' ? (
+            <>
+              <span
+                className={`pct-pill ${rangePerf.isPositive ? 'pct-pill--up' : 'pct-pill--down'}`}
+                data-testid="hero-live-pct"
+              >
+                <span aria-hidden="true">{rangePerf.isPositive ? '↑' : '↓'}</span>
+                {formatPercent(rangePerf.changePercent)}
+              </span>
+              <span
+                className={`hero__delta-text ${rangePerf.isPositive ? 'text-up' : 'text-down'}`}
+                data-testid="hero-live-delta"
+              >
+                {formatSignedChange(rangePerf.change, quote.assetClass, rangePerf.endPrice)} {periodLabel}
+              </span>
+              <span className="hero__baseline" data-testid="hero-baseline" title={baselineTooltip}>
+                {baselineLabel}
+              </span>
+            </>
+          ) : rangePerf.status === 'loading' ? (
+            <>
+              <span className="pct-pill pct-pill--neutral" data-testid="hero-live-pct">
+                {activeRange}
+              </span>
+              <span className="hero__delta-text hero__delta-text--muted" data-testid="hero-live-delta">
+                Loading {periodLabel}…
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="pct-pill pct-pill--neutral" data-testid="hero-live-pct">
+                —
+              </span>
+              <span className="hero__delta-text hero__delta-text--muted" data-testid="hero-live-delta">
+                {activeRange} change unavailable
+              </span>
+            </>
+          )}
         </div>
       </div>
+
+      {isMultiDayRange && (
+        <div className="hero__day-context">
+          <button
+            type="button"
+            className="day-delta-pill"
+            data-testid="hero-day-delta"
+            onClick={() => onSelectRange?.('1D')}
+            title={`Switch back to 1D view · ${dayBaselineTooltip}`}
+          >
+            <span className="day-delta-pill__tag">1D</span>
+            <span className={`day-delta-pill__pct ${dayUp ? 'text-up' : 'text-down'}`}>
+              <span aria-hidden="true">{dayUp ? '↑' : '↓'}</span>
+              {formatPercent(quote.liveChangePercent)}
+            </span>
+            <span className={`day-delta-pill__change ${dayUp ? 'text-up' : 'text-down'}`}>
+              ({formatSignedChange(quote.liveChange, quote.assetClass, quote.livePrice)} {dayPeriodLabel})
+            </span>
+            <span className="day-delta-pill__baseline">{dayBaselineLabel}</span>
+          </button>
+        </div>
+      )}
 
       <div className="hero__session-meta">
         <span

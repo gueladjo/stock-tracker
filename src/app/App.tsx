@@ -6,6 +6,7 @@ import {
   isValidSymbol,
   normalizeSymbol,
 } from '@/domain/catalog';
+import { isChartSeriesStale } from '@/domain/pricing';
 import type { BackupPayload, ThemeMode, TradableInfo } from '@/domain/types';
 import { HeroQuote } from '@/ui/components/HeroQuote';
 import { PriceChart } from '@/ui/components/PriceChart';
@@ -156,6 +157,13 @@ function TrackerWorkspace() {
         : { label: 'Demo Data', cls: 'status-chip--demo' };
 
   const activeInfo = activeQuote ?? fallbackTradableInfo(selectedSymbol);
+  const isChartStale = isChartSeriesStale(
+    chart,
+    selectedSymbol,
+    activeRange,
+    store.chartLoading,
+    settings.dataMode,
+  );
 
   return (
     <div className="app-shell">
@@ -268,9 +276,13 @@ function TrackerWorkspace() {
             <>
               <HeroQuote
                 quote={activeQuote}
+                activeRange={activeRange}
+                chart={chart}
+                chartStale={isChartStale}
                 isFollowing={isFollowing}
                 timezoneMode={settings.timezoneMode}
                 onToggleFollow={store.toggleFollow}
+                onSelectRange={store.setActiveRange}
               />
 
               <PriceChart

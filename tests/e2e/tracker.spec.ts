@@ -45,7 +45,28 @@ test.describe('StockTracker 24h production build', () => {
 
     await page.getByRole('tab', { name: '1M' }).click();
     await expect(page.getByRole('tab', { name: '1M' })).toHaveAttribute('aria-selected', 'true');
-    await page.getByRole('tab', { name: '1D' }).click();
+    await expect(page.getByTestId('hero-live-price')).toHaveText('718.40');
+    await expect(page.getByTestId('hero-live-pct')).not.toContainText('2.07%');
+    await expect(page.getByTestId('hero-live-delta')).toContainText('past month');
+    await expect(page.getByTestId('hero-baseline')).toContainText('from ');
+    // Companion 1D pill preserves 1D/24h delta on multi-day views and clicks back to 1D
+    const dayPill = page.getByTestId('hero-day-delta');
+    await expect(dayPill).toBeVisible();
+    await expect(dayPill).toContainText('1D');
+    await expect(dayPill).toContainText('2.07%');
+    await expect(dayPill).toContainText('+14.60 24h');
+
+    await page.getByRole('tab', { name: '1Y' }).click();
+    await expect(page.getByTestId('hero-live-delta')).toContainText('past year');
+    await expect(page.getByTestId('hero-baseline')).toContainText('2025');
+    await expect(dayPill).toContainText('2.07%');
+
+    // Clicking the companion 1D pill returns cleanly to 1D view
+    await dayPill.click();
+    await expect(page.getByRole('tab', { name: '1D' })).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByTestId('hero-live-pct')).toContainText('2.07%');
+    await expect(page.getByTestId('hero-live-delta')).toContainText('+14.60 24h');
+    await expect(page.getByTestId('hero-day-delta')).toHaveCount(0);
 
     // 3. Search & follow a custom ticker not in default watchlist (TSLA)
     const search = page.getByRole('combobox', { name: 'Search tradables' });
@@ -699,5 +720,116 @@ test.describe('StockTracker 24h production build', () => {
     await expect(page.getByTestId('quote-loading')).toBeVisible();
     await expect(page.getByTestId('hero-live-price')).toHaveCount(0);
     await expect(page.getByTestId('quote-unavailable')).toBeVisible();
+  });
+
+  test('switches headline percentage to active multi-day period in Worker mode while keeping 1D change visible', async ({
+    page,
+  }) => {
+    const rangeWorker = 'https://range-perf.example.workers.dev';
+    const tsNow = Date.parse('2026-12-18T04:20:00Z');
+    const tsRegClose = Date.parse('2026-12-17T21:00:00Z');
+    const tsOneYearAgo = Date.parse('2025-12-18T21:00:00Z');
+
+    await page.route(`${rangeWorker}/**`, async (route) => {
+      const url = new URL(route.request().url());
+      const cors = { 'Access-Control-Allow-Origin': '*' };
+
+      if (url.pathname === '/api/quotes') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          headers: cors,
+          body: JSON.stringify({
+            quotes: [
+              {
+                symbol: 'META',
+                name: 'Meta Platforms Inc',
+                exchange: 'NASDAQ',
+                currency: 'USD',
+                assetClass: 'equity',
+                supports24h: true,
+                previousClose: 700.0,
+                regularPrice: 710.0,
+                regularTime: tsRegClose,
+                overnightPrice: 720.0,
+                overnightTime: tsNow,
+              },
+            ],
+          }),
+        });
+        return;
+      }
+
+      if (url.pathname === '/api/chart') {
+        const range = url.searchParams.get('range') ?? '1D';
+        if (range === '1Y') {
+          await new Promise((r) => setTimeout(r, 250));
+          // 1Y starts at 800.00 -> live 720.00 is -80.00 (-10.00%), opposite of positive 1D (+2.86%)
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            headers: cors,
+            body: JSON.stringify({
+              symbol: 'META',
+              range: '1Y',
+              currency: 'USD',
+              previousClose: 800.0,
+              assetClass: 'equity',
+              points: [
+                { timestamp: tsOneYearAgo, price: 800.0 },
+                { timestamp: tsRegClose, price: 710.0 },
+              ],
+            }),
+          });
+          return;
+        }
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          headers: cors,
+          body: JSON.stringify({
+            symbol: 'META',
+            range,
+            currency: 'USD',
+            previousClose: 700.0,
+            assetClass: 'equity',
+            points: [
+              { timestamp: tsRegClose - 3600_000, price: 705.0 },
+              { timestamp: tsRegClose, price: 710.0 },
+            ],
+          }),
+        });
+        return;
+      }
+
+      await route.fulfill({ status: 404, headers: cors });
+    });
+
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Open settings' }).click();
+    await page.getByLabel('Cloudflare Worker URL').fill(rangeWorker);
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await page.keyboard.press('Escape');
+
+    // 1D shows positive 24h delta (+2.86%, +20.00 24h)
+    await expect(page.getByTestId('hero-live-price')).toHaveText('720.00');
+    await expect(page.getByTestId('hero-live-pct')).toHaveClass(/pct-pill--up/);
+    await expect(page.getByTestId('hero-live-pct')).toContainText('2.86%');
+    await expect(page.getByTestId('hero-day-delta')).toHaveCount(0);
+
+    // Click 1Y -> shows loading placeholder while fetching, with 1D pill already visible
+    await page.getByRole('tab', { name: '1Y' }).click();
+    await expect(page.getByTestId('hero-live-delta')).toContainText('Loading past year');
+    await expect(page.getByTestId('hero-day-delta')).toContainText('2.86%');
+
+    // Once 1Y resolves -> headline switches to red -10.00% (-80.00 past year) aligned with red chart,
+    // while companion 1D pill preserves green +2.86% (+20.00 24h)
+    await expect(page.getByTestId('hero-live-pct')).toHaveClass(/pct-pill--down/);
+    await expect(page.getByTestId('hero-live-pct')).toContainText('10.00%');
+    await expect(page.getByTestId('hero-live-delta')).toContainText('-80.00 past year');
+    await expect(page.getByTestId('hero-baseline')).toContainText('from Dec 18, 2025 (800.00)');
+    await expect(page.locator('svg.chart-svg path[stroke="var(--color-down)"]').first()).toBeVisible();
+    await expect(page.getByTestId('hero-day-delta').locator('.day-delta-pill__pct')).toHaveClass(/text-up/);
+    await expect(page.getByTestId('hero-day-delta')).toContainText('+20.00 24h');
   });
 });

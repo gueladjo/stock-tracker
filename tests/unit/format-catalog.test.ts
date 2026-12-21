@@ -12,8 +12,10 @@ import {
   formatDividendYield,
   formatPercent,
   formatPrice,
+  formatRangeBaselineDate,
   formatRatio,
   formatSignedChange,
+  rangePeriodLabel,
   symbolMonogram,
 } from '@/domain/format';
 
@@ -87,6 +89,27 @@ describe('formatters and catalog', () => {
     expect(formatRatio(-1.5)).toBe('—');
     expect(formatDividendYield(0.3)).toBe('0.30%');
     expect(formatDividendYield(0)).toBe('—');
+  });
+
+  it('formats multi-day range period labels and baseline dates cleanly', () => {
+    expect(rangePeriodLabel('5D')).toBe('past 5 days');
+    expect(rangePeriodLabel('1M')).toBe('past month');
+    expect(rangePeriodLabel('6M')).toBe('past 6 months');
+    expect(rangePeriodLabel('YTD')).toBe('YTD');
+    expect(rangePeriodLabel('1Y')).toBe('past year');
+    expect(rangePeriodLabel('5Y')).toBe('past 5 years');
+    expect(rangePeriodLabel('MAX')).toBe('all time');
+
+    const dec18 = Date.parse('2026-12-18T04:20:00Z');
+    const dec13 = Date.parse('2026-12-13T16:00:00Z');
+    const dec18PrevYear = Date.parse('2025-12-18T21:00:00Z');
+    const dec29PrevYear = Date.parse('2025-12-29T21:00:00Z');
+    const jan2 = Date.parse('2026-01-02T21:00:00Z');
+
+    expect(formatRangeBaselineDate(dec13, '5D', 'et', dec18)).toBe('Dec 13');
+    expect(formatRangeBaselineDate(dec29PrevYear, '5D', 'et', jan2)).toBe('Dec 29, 2025');
+    expect(formatRangeBaselineDate(dec18PrevYear, '1Y', 'et', dec18)).toBe('Dec 18, 2025');
+    expect(formatRangeBaselineDate(jan2, 'YTD', 'et', dec18)).toBe('Jan 2, 2026');
   });
 
   it('infers asset classes, filters categories, and ranks catalog searches cleanly', () => {

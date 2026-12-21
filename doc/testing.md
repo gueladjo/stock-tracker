@@ -21,7 +21,8 @@ functions so results are deterministic across timezones and offline environments
 - `tests/unit/sessions.test.ts` — US 23/5 EST/EDT session transitions, weekend closure (Fri 20:00 ET
   → Sun 20:00 ET), crypto 24/7, FX/commodities 24/5, indices, and `computeSessionBands()`.
 - `tests/unit/pricing.test.ts` — `resolveQuote()` prioritization of overnight vs after-hours vs
-  pre-market vs regular quotes and preservation of regular close metrics.
+  pre-market vs regular quotes, preservation of regular close metrics, and `resolveRangePerformance()`
+  / `alignChartSeriesPoints()` multi-day range delta calculations.
 - `tests/unit/format-catalog.test.ts` — adaptive decimal formatting, compact numbers, search ranking,
   related peer lookups, and custom ticker fallback.
 - `tests/unit/storage.test.ts` — `localStorage` persistence, corrupted JSON recovery, Worker URL
@@ -44,8 +45,10 @@ On both `desktop-chromium` and `mobile-chromium`, the suite verifies:
 
 - Default load renders `Meta Platforms Inc` with headline 24h overnight price (`718.40`),
   `Overnight · 23/5` badge, `Regular close` (`712.46 USD`), and `1D` chart session bands.
-- Pointer movement over the SVG chart opens the interactive crosshair tooltip, and switching chart
-  ranges (`1D` → `1M` → `1D`) updates the active tab.
+- Pointer movement over the SVG chart opens the interactive crosshair tooltip; switching chart
+  ranges (`1D` → `1M` → `1Y` → `1D`) updates the headline percentage, period delta, and baseline to
+  match the selected period while displaying a clickable companion `1D` pill (verified across both
+  Demo and delayed/opposite-direction Worker mode).
 - Searching and following an unfollowed ticker (`TSLA`), fast paste + `Enter` selection, navigating to
   `#/asset/TSLA`, and reloading persists both route and watchlist in `localStorage`.
 - Switching to a 24/7 crypto asset (`BTC-USD`), toggling Dark mode, keyboard focus trapping / `Escape`

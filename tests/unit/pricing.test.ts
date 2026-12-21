@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { resolveQuote } from '@/domain/pricing';
+import {
+  alignChartSeriesPoints,
+  isChartSeriesStale,
+  resolveQuote,
+  resolveRangePerformance,
+} from '@/domain/pricing';
+import type { ChartSeries } from '@/domain/types';
 
 describe('resolveQuote headline 24h pricing', () => {
   const regTime = Date.parse('2026-12-17T21:00:00Z'); // 4:00 PM EST
@@ -217,5 +223,125 @@ describe('resolveQuote headline 24h pricing', () => {
     );
     expect(hintedOvernight.livePrice).toBe(718.4);
     expect(hintedOvernight.activeSession).toBe('overnight');
+  });
+});
+
+describe('resolveRangePerformance and chart series alignment', () => {
+  const regTime = Date.parse('2026-12-17T21:00:00Z');
+  const ovnTime = Date.parse('2026-12-18T04:20:00Z');
+
+  const metaQuote = resolveQuote(
+    {
+      symbol: 'META',
+      name: 'Meta Platforms Inc',
+      exchange: 'NASDAQ',
+      currency: 'USD',
+      assetClass: 'equity',
+      supports24h: true,
+      previousClose: 703.8,
+      regularPrice: 712.46,
+      regularTime: regTime,
+      overnightPrice: 718.4,
+      overnightTime: ovnTime,
+      source: 'worker',
+      fetchedAt: ovnTime,
+    },
+    ovnTime,
+  );
+
+  const oneYearSeries: ChartSeries = {
+    symbol: 'META',
+    range: '1Y',
+    currency: 'USD',
+    previousClose: 550.0,
+    points: [
+      { timestamp: Date.parse('2025-12-18T21:00:00Z'), price: 550.0, session: 'regular' },
+      { timestamp: Date.parse('2026-06-18T20:00:00Z'), price: 640.0, session: 'regular' },
+      { timestamp: regTime, price: 712.46, session: 'regular' },
+    ],
+    sessionBands: [],
+    source: 'worker',
+    fetchedAt: ovnTime,
+  };
+
+  it('keeps 1D bound to liveChange and previousClose regardless of chart series', () => {
+    const perf = resolveRangePerformance(metaQuote, '1D', oneYearSeries, true);
+    expect(perf.status).toBe('ready');
+    expect(perf.range).toBe('1D');
+    expect(perf.change).toBeCloseTo(14.6, 4);
+    expect(perf.changePercent).toBeCloseTo((14.6 / 703.8) * 100, 4);
+    expect(perf.baselinePrice).toBe(703.8);
+    expect(perf.endPrice).toBe(718.4);
+    expect(perf.isPositive).toBe(true);
+  });
+
+  it('computes multi-day period change from chart start price to same-source livePrice', () => {
+    const perf = resolveRangePerformance(metaQuote, '1Y', oneYearSeries, false);
+    expect(perf.status).toBe('ready');
+    expect(perf.baselinePrice).toBe(550.0);
+    expect(perf.baselineTimestamp).toBe(Date.parse('2025-12-18T21:00:00Z'));
+    expect(perf.endPrice).toBe(718.4);
+    expect(perf.change).toBeCloseTo(168.4, 4);
+    expect(perf.changePercent).toBeCloseTo((168.4 / 550.0) * 100, 4);
+    expect(perf.isPositive).toBe(true);
+
+    // Negative multi-day period while 1D is positive
+    const downSeries: ChartSeries = {
+      ...oneYearSeries,
+      range: '5D',
+      points: [
+        { timestamp: Date.parse('2026-12-12T21:00:00Z'), price: 750.0, session: 'regular' },
+        { timestamp: regTime, price: 712.46, session: 'regular' },
+      ],
+    };
+    const downPerf = resolveRangePerformance(metaQuote, '5D', downSeries, false);
+    expect(downPerf.status).toBe('ready');
+    expect(downPerf.change).toBeCloseTo(-31.6, 4);
+    expect(downPerf.changePercent).toBeCloseTo((-31.6 / 750.0) * 100, 4);
+    expect(downPerf.isPositive).toBe(false);
+  });
+
+  it('reports loading for stale/mismatched multi-day series and unavailable for sparse series', () => {
+    expect(resolveRangePerformance(metaQuote, '1Y', oneYearSeries, true).status).toBe('loading');
+    expect(resolveRangePerformance(metaQuote, '5D', oneYearSeries, false).status).toBe('loading');
+    expect(resolveRangePerformance(metaQuote, '1Y', { ...oneYearSeries, symbol: 'AAPL' }, false).status).toBe(
+      'loading',
+    );
+    expect(resolveRangePerformance(metaQuote, '1Y', { ...oneYearSeries, points: [] }, false).status).toBe(
+      'unavailable',
+    );
+    expect(isChartSeriesStale(oneYearSeries, 'META', '1Y', false, 'worker')).toBe(false);
+    expect(isChartSeriesStale(oneYearSeries, 'META', '1M', false, 'worker')).toBe(true);
+    expect(isChartSeriesStale({ ...oneYearSeries, source: 'demo' }, 'META', '1Y', true, 'worker')).toBe(true);
+  });
+
+  it('avoids mixing prices across mismatched quote and fallback chart sources', () => {
+    const demoFallbackSeries: ChartSeries = {
+      ...oneYearSeries,
+      source: 'demo',
+      points: [
+        { timestamp: Date.parse('2025-12-18T21:00:00Z'), price: 500.0, session: 'regular' },
+        { timestamp: regTime, price: 600.0, session: 'regular' },
+      ],
+    };
+    const perf = resolveRangePerformance(metaQuote, '1Y', demoFallbackSeries, false);
+    expect(perf.status).toBe('ready');
+    expect(perf.endPrice).toBe(600.0);
+    expect(perf.change).toBeCloseTo(100.0, 4);
+    expect(perf.changePercent).toBeCloseTo(20.0, 4);
+  });
+
+  it('aligns final chart point to newer same-source livePrice across multi-day ranges', () => {
+    const aligned = alignChartSeriesPoints(oneYearSeries, metaQuote);
+    expect(aligned.length).toBe(4);
+    expect(aligned[aligned.length - 1]).toEqual({
+      timestamp: ovnTime,
+      price: 718.4,
+      session: 'overnight',
+    });
+
+    // Does not append when sources differ
+    const demoSeries: ChartSeries = { ...oneYearSeries, source: 'demo' };
+    expect(alignChartSeriesPoints(demoSeries, metaQuote)).toBe(demoSeries.points);
   });
 });

@@ -41,6 +41,13 @@ try {
   await dPage.waitForTimeout(300);
   await dPage.screenshot({ path: join(OUT, '01-desktop-meta-24h-light.png') });
 
+  // Multi-day 1Y view showing period headline + companion 1D pill
+  await dPage.getByRole('tab', { name: '1Y' }).click();
+  await dPage.waitForTimeout(250);
+  await dPage.screenshot({ path: join(OUT, '01b-desktop-meta-1y-light.png') });
+  await dPage.getByTestId('hero-day-delta').click();
+  await dPage.waitForTimeout(200);
+
   // Hover chart to show interactive tooltip
   const box = await dPage.locator('svg.chart-svg').boundingBox();
   if (box) {
@@ -96,6 +103,12 @@ try {
   await mPage.getByRole('heading', { name: 'Meta Platforms Inc' }).waitFor({ timeout: 20_000 });
   await mPage.waitForTimeout(300);
   await mPage.screenshot({ path: join(OUT, '06-mobile-meta-24h.png') });
+
+  await mPage.getByRole('tab', { name: '1Y' }).click();
+  await mPage.waitForTimeout(250);
+  await mPage.screenshot({ path: join(OUT, '06b-mobile-meta-1y.png') });
+  await mPage.getByTestId('hero-day-delta').click();
+  await mPage.waitForTimeout(200);
 
   await mPage.getByRole('button', { name: 'Following' }).last().click();
   await mPage.waitForTimeout(250);

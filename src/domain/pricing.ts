@@ -1,5 +1,14 @@
 import { classifyTradingSession } from './sessions';
-import type { AssetClass, DataSourceKind, Quote, TradingSession } from './types';
+import type {
+  AssetClass,
+  ChartPoint,
+  ChartRange,
+  ChartSeries,
+  DataMode,
+  DataSourceKind,
+  Quote,
+  TradingSession,
+} from './types';
 
 export interface RawQuoteInput {
   symbol: string;
@@ -282,5 +291,133 @@ export function resolveQuote(input: RawQuoteInput, nowMs: number = input.fetched
     source: input.source,
     fetchedAt: input.fetchedAt,
     cached: input.cached,
+  };
+}
+
+export interface RangePerformance {
+  range: ChartRange;
+  status: 'ready' | 'loading' | 'unavailable';
+  change: number;
+  changePercent: number;
+  baselinePrice: number;
+  baselineTimestamp?: number;
+  endPrice: number;
+  isPositive: boolean;
+}
+
+/**
+ * Determine whether a loaded ChartSeries still belongs to a previous symbol/range or is a
+ * placeholder demo series while a live Worker chart fetch is in flight.
+ */
+export function isChartSeriesStale(
+  series: ChartSeries,
+  expectedSymbol: string,
+  activeRange: ChartRange,
+  loading: boolean,
+  dataMode?: DataMode,
+): boolean {
+  return (
+    series.symbol !== expectedSymbol ||
+    series.range !== activeRange ||
+    (loading && dataMode === 'worker' && series.source === 'demo')
+  );
+}
+
+/**
+ * Align the final chart point with the active quote's live 24h price when both come from the same
+ * source and the quote is at least as fresh as the last chart bar. Keeps headline price, period
+ * delta, and chart endpoint mathematically consistent across 1D and multi-day ranges.
+ */
+export function alignChartSeriesPoints(series: ChartSeries, quote?: Quote): ChartPoint[] {
+  const base = series.points;
+  if (base.length === 0) return [];
+  if (!quote || quote.symbol !== series.symbol || quote.source !== series.source) return base;
+
+  const last = base[base.length - 1]!;
+  if (
+    finitePositive(quote.livePrice) &&
+    quote.liveTimestamp >= last.timestamp &&
+    quote.livePrice !== last.price
+  ) {
+    if (quote.liveTimestamp === last.timestamp) {
+      return [...base.slice(0, -1), { ...last, price: quote.livePrice }];
+    }
+    return [
+      ...base,
+      {
+        timestamp: quote.liveTimestamp,
+        price: quote.livePrice,
+        session: quote.activeSession === 'closed' ? last.session : quote.activeSession,
+      },
+    ];
+  }
+  return base;
+}
+
+/**
+ * Compute headline performance metrics for the active chart range.
+ * - `1D`: preserves the canonical 24h / intraday quote delta (`liveChange` / `liveChangePercent`).
+ * - `5D`..`MAX`: computes change and percentage from the first point of the matching chart series
+ *   to the current live price (when quote and chart share the same data source) or the last bar.
+ */
+export function resolveRangePerformance(
+  quote: Quote,
+  range: ChartRange,
+  chart?: ChartSeries,
+  isStale = false,
+): RangePerformance {
+  if (range === '1D') {
+    return {
+      range: '1D',
+      status: 'ready',
+      change: quote.liveChange,
+      changePercent: quote.liveChangePercent,
+      baselinePrice: quote.previousClose,
+      endPrice: quote.livePrice,
+      isPositive: quote.liveChange >= 0,
+    };
+  }
+
+  if (isStale || !chart || chart.symbol !== quote.symbol || chart.range !== range) {
+    return {
+      range,
+      status: 'loading',
+      change: 0,
+      changePercent: 0,
+      baselinePrice: 0,
+      endPrice: quote.livePrice,
+      isPositive: true,
+    };
+  }
+
+  if (chart.points.length < 2) {
+    return {
+      range,
+      status: 'unavailable',
+      change: 0,
+      changePercent: 0,
+      baselinePrice: 0,
+      endPrice: quote.livePrice,
+      isPositive: true,
+    };
+  }
+
+  const aligned = alignChartSeriesPoints(chart, quote);
+  const first = aligned[0]!;
+  const last = aligned[aligned.length - 1]!;
+  const baselinePrice = first.price;
+  const endPrice =
+    quote.source === chart.source && finitePositive(quote.livePrice) ? quote.livePrice : last.price;
+  const delta = computeDelta(endPrice, baselinePrice);
+
+  return {
+    range,
+    status: 'ready',
+    change: delta.change,
+    changePercent: delta.changePercent,
+    baselinePrice,
+    baselineTimestamp: first.timestamp,
+    endPrice,
+    isPositive: delta.change >= 0,
   };
 }

@@ -38,6 +38,11 @@ regular`).
    close reference line.
 4. **Preserved regular close**: `regularPrice`, `regularChange`, and `regularChangePercent` are
    always preserved so the UI displays both the live 24h price and the classic regular close.
+5. **Range performance resolution**: `resolveRangePerformance()` (`src/domain/pricing.ts`) keeps
+   `1D` bound to `liveChange` / `liveChangePercent`, while `5D`–`MAX` compute period change and
+   percentage from the active chart's first point to the current `livePrice` (when quote and chart
+   share the same source) via `alignChartSeriesPoints()`. Stale or in-flight chart series report
+   `loading` rather than displaying a mismatched period delta.
 
 ## Data modes and providers
 

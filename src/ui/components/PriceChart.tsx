@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import { formatChartTime, formatPercent, formatPrice, formatSignedChange } from '@/domain/format';
+import { alignChartSeriesPoints, isChartSeriesStale } from '@/domain/pricing';
 import {
   computeSessionBands,
   sessionShortLabel,
@@ -124,15 +125,12 @@ export function PriceChart({
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
-  const isStaleSeries =
-    series.symbol !== expectedSymbol ||
-    series.range !== activeRange ||
-    (loading && dataMode === 'worker' && series.source === 'demo');
+  const isStaleSeries = isChartSeriesStale(series, expectedSymbol, activeRange, loading, dataMode);
   const isEquityLike = assetClass === 'equity' || assetClass === 'etf';
   const showSessionView = activeRange === '1D' && isEquityLike;
 
-  // Align 1D chart reference close and final live tick with the active quote when both come from
-  // the same source so headline percentage, stats, and 1D chart direction never disagree.
+  // Align chart reference close (1D) and final live tick (1D & multi-day) with the active quote
+  // when both come from the same source so headline percentage, stats, and chart direction agree.
   const alignedQuote =
     !isStaleSeries &&
     referenceQuote &&
@@ -154,29 +152,8 @@ export function PriceChart({
 
   const alignedPoints = useMemo(() => {
     if (isStaleSeries) return [];
-    const base = series.points;
-    if (activeRange !== '1D' || !alignedQuote || base.length === 0) return base;
-
-    const last = base[base.length - 1]!;
-    if (
-      alignedQuote.livePrice > 0 &&
-      alignedQuote.liveTimestamp >= last.timestamp &&
-      alignedQuote.livePrice !== last.price
-    ) {
-      if (alignedQuote.liveTimestamp === last.timestamp) {
-        return [...base.slice(0, -1), { ...last, price: alignedQuote.livePrice }];
-      }
-      return [
-        ...base,
-        {
-          timestamp: alignedQuote.liveTimestamp,
-          price: alignedQuote.livePrice,
-          session: alignedQuote.activeSession === 'closed' ? last.session : alignedQuote.activeSession,
-        },
-      ];
-    }
-    return base;
-  }, [isStaleSeries, series.points, activeRange, alignedQuote]);
+    return alignChartSeriesPoints(series, alignedQuote);
+  }, [isStaleSeries, series, alignedQuote]);
 
   const regularUnavailable =
     showSessionView &&
@@ -316,11 +293,18 @@ export function PriceChart({
   const gradId = `area-grad-${expectedSymbol.replace(/[^a-zA-Z0-9]/g, '')}-${activeRange}`;
   const ovnGradId = `ovn-grad-${expectedSymbol.replace(/[^a-zA-Z0-9]/g, '')}-${activeRange}`;
 
+  const rangeBaselinePrice =
+    activeRange === '1D'
+      ? effectivePrevClose
+      : visiblePoints.length > 0
+        ? visiblePoints[0]!.price
+        : effectivePrevClose;
+
   const inspectedDelta =
-    inspected && effectivePrevClose > 0
+    inspected && rangeBaselinePrice > 0
       ? {
-          change: inspected.point.price - effectivePrevClose,
-          pct: ((inspected.point.price - effectivePrevClose) / effectivePrevClose) * 100,
+          change: inspected.point.price - rangeBaselinePrice,
+          pct: ((inspected.point.price - rangeBaselinePrice) / rangeBaselinePrice) * 100,
         }
       : null;
 

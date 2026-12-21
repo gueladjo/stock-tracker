@@ -155,6 +155,51 @@ export function formatChartTime(timestampMs: number, range: ChartRange, tzMode: 
   }).format(new Date(timestampMs));
 }
 
+export function rangePeriodLabel(range: Exclude<ChartRange, '1D'>): string {
+  switch (range) {
+    case '5D':
+      return 'past 5 days';
+    case '1M':
+      return 'past month';
+    case '6M':
+      return 'past 6 months';
+    case 'YTD':
+      return 'YTD';
+    case '1Y':
+      return 'past year';
+    case '5Y':
+      return 'past 5 years';
+    case 'MAX':
+      return 'all time';
+  }
+}
+
+/**
+ * Format the starting date of a multi-day chart baseline (e.g. `Dec 13` for 5D, `Dec 18, 2025` for 1Y).
+ */
+export function formatRangeBaselineDate(
+  timestampMs: number,
+  range: Exclude<ChartRange, '1D'>,
+  tzMode: TimezoneMode = 'et',
+  referenceMs?: number,
+): string {
+  const timeZone = tzMode === 'et' ? 'America/New_York' : undefined;
+  const yearFmt = new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric' });
+  const sameYear =
+    referenceMs !== undefined &&
+    Number.isFinite(referenceMs) &&
+    yearFmt.format(new Date(timestampMs)) === yearFmt.format(new Date(referenceMs));
+  const includeYear =
+    range === '6M' || range === 'YTD' || range === '1Y' || range === '5Y' || range === 'MAX' || !sameYear;
+
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    month: 'short',
+    day: 'numeric',
+    ...(includeYear ? { year: 'numeric' as const } : {}),
+  }).format(new Date(timestampMs));
+}
+
 export function formatRelativeAge(timestampMs: number, nowMs: number): string {
   const diffSec = Math.max(0, Math.floor((nowMs - timestampMs) / 1000));
   if (diffSec < 15) return 'Just now';

@@ -770,6 +770,12 @@ button {
   color: var(--color-down);
 }
 
+.pct-pill--neutral {
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-subtle);
+}
+
 @keyframes pulse-soft {
   0%,
   100% {
@@ -792,10 +798,76 @@ button {
   font-variant-numeric: tabular-nums;
 }
 
+.hero__delta-text--muted {
+  color: var(--text-secondary);
+  font-size: 13.5px;
+  font-weight: 400;
+}
+
 .hero__baseline {
   font-size: 12.5px;
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
+}
+
+.hero__day-context {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-bottom: 10px;
+}
+
+.day-delta-pill {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  text-align: left;
+  font-size: 12.5px;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.day-delta-pill:hover {
+  background: var(--bg-surface-hover);
+  border-color: var(--border-strong);
+}
+
+.day-delta-pill__tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-page);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.day-delta-pill__pct {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-weight: 600;
+}
+
+.day-delta-pill__change {
+  font-weight: 500;
+}
+
+.day-delta-pill__baseline {
+  font-size: 12px;
+  color: var(--text-secondary);
 }
 
 .quote-state-card {

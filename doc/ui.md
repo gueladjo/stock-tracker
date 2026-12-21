@@ -40,7 +40,17 @@ StockTracker 24h adapts the clean, high-contrast visual structure of Google Fina
   `Crypto · 24/7`, etc.), and `✓ Following` / `+ Follow` pill button.
 - **Headline row**: Large tabular `livePrice` + currency + green/red percentage pill + signed delta
   formatted to match the asset's price precision (e.g., 4 decimals for sub-$1 crypto) + explicit
-  baseline label (`vs prev close (…)`, `vs 24h ref (…)`, or `vs UTC open (…)`).
+  baseline label:
+  - On `1D`, preserves the 24h / intraday change (`today` or `24h`) against `vs prev close (…)`,
+    `vs 24h ref (…)`, or `vs UTC open (…)`.
+  - On multi-day ranges (`5D`, `1M`, `6M`, `YTD`, `1Y`, `5Y`, `MAX`), switches the headline
+    percentage, signed delta, period label (`past 5 days`, `past month`, `past 6 months`, `YTD`,
+    `past year`, `past 5 years`, `all time`), and baseline (`from <date> (<price>)`) to match the
+    selected period (showing an explicit loading or unavailable state instead of stale values while
+    a live range fetch is in flight).
+- **Companion `1D` pill (multi-day ranges)**: Whenever a range other than `1D` is active, a compact
+  interactive `1D` chip directly beneath the headline keeps today's / 24h change (`1D`, percentage,
+  signed delta, and baseline) visible simultaneously and jumps back to `1D` when clicked.
 - **Unknown symbol state (Worker mode)**: When a directly navigated or custom symbol returns no live
   quote in Worker mode, the main workspace renders a loading or explicit `No live quote found` card
   with search/retry recovery actions instead of synthetic sample prices.
@@ -65,7 +75,9 @@ StockTracker 24h adapts the clean, high-contrast visual structure of Google Fina
   in flight instead of rendering the previous asset's SVG under the new heading.
 - Horizontal dotted reference close line on `1D` aligns with the active quote's baseline (`Prev close`,
   `24h ref` for non-Kraken crypto, or `UTC open` for Kraken) so headline and 1D chart direction never
-  disagree.
+  disagree. On multi-day ranges, the final point aligns with a fresher same-source `livePrice` and
+  both chart color and crosshair hover deltas measure from the period's starting point so headline
+  and chart always match.
 - Pointer hover and touch scrub snap to the nearest data point, showing a vertical crosshair and
   clamped floating tooltip (`price · delta · time · session`).
 
