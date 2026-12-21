@@ -523,6 +523,27 @@ button {
   color: var(--text-secondary);
 }
 
+.alert-banner__secondary {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--border-strong) 55%, transparent);
+}
+
+.alert-banner__secondary-title {
+  display: block;
+  font-size: 13px;
+  font-weight: 700;
+  margin-bottom: 2px;
+}
+
+.alert-banner__secondary-title--error {
+  color: var(--color-down);
+}
+
+.alert-banner__secondary-title--warning {
+  color: var(--color-warn);
+}
+
 .alert-banner__actions {
   display: flex;
   align-items: center;
@@ -1069,6 +1090,12 @@ button {
   height: 3px;
   border-radius: 3px 3px 0 0;
   background: var(--accent);
+}
+
+.session-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .session-mode-btn {

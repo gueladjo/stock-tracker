@@ -100,6 +100,8 @@ export interface ChartSeries {
   range: ChartRange;
   currency: string;
   previousClose: number;
+  /** Optional verified regular-session close timestamp (ms) used to keep the 16:00 ET closing print in Regular Only. */
+  regularCloseTime?: number;
   points: ChartPoint[];
   sessionBands: SessionBand[];
   source: DataSourceKind;

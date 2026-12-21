@@ -42,6 +42,7 @@ export interface TrackerStore {
   quotesLoading: boolean;
   chartLoading: boolean;
   issue: DataIssue | null;
+  issues: DataIssue[];
   storagePersistent: boolean;
   lastRefreshedAt: number | null;
   hasRollback: boolean;
@@ -430,23 +431,28 @@ export function useTrackerStore(routeSymbol?: string, extraSymbols: readonly str
   const isQuotesLoading =
     quotesLoading || (state.settings.dataMode !== 'demo' && settledQuotesKey !== quotesFetchKey);
 
-  const storageIssue: DataIssue | null = !storagePersistent
-    ? {
-        severity: 'warning',
-        source: 'storage',
-        title: 'Browser storage is unavailable',
-        message: 'Running in a temporary in-memory session because localStorage is restricted.',
-        hint: 'Your watchlist and settings changes will not persist after reload unless you export a JSON backup.',
-      }
-    : storageWriteFailed
+  const activeIssues = useMemo(() => {
+    const storageIssue: DataIssue | null = !storagePersistent
       ? {
           severity: 'warning',
           source: 'storage',
-          title: 'Browser storage quota exceeded',
-          message: 'Recent watchlist or settings changes could not be saved to localStorage.',
-          hint: 'Export a JSON backup in Settings or free site storage in your browser.',
+          title: 'Browser storage is unavailable',
+          message: 'Running in a temporary in-memory session because localStorage is restricted.',
+          hint: 'Your watchlist and settings changes will not persist after reload unless you export a JSON backup.',
         }
-      : null;
+      : storageWriteFailed
+        ? {
+            severity: 'warning',
+            source: 'storage',
+            title: 'Browser storage quota exceeded',
+            message: 'Recent watchlist or settings changes could not be saved to localStorage.',
+            hint: 'Export a JSON backup in Settings or free site storage in your browser.',
+          }
+        : null;
+    const raw = [quotesIssue, chartIssue, storageIssue].filter((item): item is DataIssue => item !== null);
+    // Surface blocking errors before warnings while keeping every active issue visible.
+    return raw.sort((a, b) => Number(b.severity === 'error') - Number(a.severity === 'error'));
+  }, [quotesIssue, chartIssue, storagePersistent, storageWriteFailed]);
 
   return {
     state,
@@ -456,7 +462,8 @@ export function useTrackerStore(routeSymbol?: string, extraSymbols: readonly str
     chart,
     quotesLoading: isQuotesLoading,
     chartLoading,
-    issue: quotesIssue ?? chartIssue ?? storageIssue,
+    issue: activeIssues[0] ?? null,
+    issues: activeIssues,
     storagePersistent,
     lastRefreshedAt,
     hasRollback: rollbackMeta !== null,

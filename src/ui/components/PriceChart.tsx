@@ -128,6 +128,10 @@ export function PriceChart({
   const isStaleSeries = isChartSeriesStale(series, expectedSymbol, activeRange, loading, dataMode);
   const isEquityLike = assetClass === 'equity' || assetClass === 'etf';
   const showSessionView = activeRange === '1D' && isEquityLike;
+  const isSampleFallbackChart =
+    !isStaleSeries &&
+    series.source === 'demo' &&
+    (dataMode === 'worker' || (referenceQuote !== undefined && referenceQuote.source !== 'demo'));
 
   // Align chart reference close (1D) and final live tick (1D & multi-day) with the active quote
   // when both come from the same source so headline percentage, stats, and chart direction agree.
@@ -329,17 +333,28 @@ export function PriceChart({
           ))}
         </div>
 
-        {showSessionView && (
+        {(showSessionView || isSampleFallbackChart) && (
           <div className="session-controls">
-            <button
-              type="button"
-              className={`session-mode-btn ${showExtendedBands ? 'session-mode-btn--active' : ''}`}
-              onClick={() => onToggleExtendedBands(!showExtendedBands)}
-              aria-pressed={showExtendedBands}
-              title="Toggle full 24-hour session timeline vs regular hours only"
-            >
-              {showExtendedBands ? '24h Sessions: On' : 'Regular Only'}
-            </button>
+            {isSampleFallbackChart && (
+              <span
+                className="source-tag source-tag--demo"
+                data-testid="chart-fallback-badge"
+                title="Live chart data is unavailable; displaying offline sample curve"
+              >
+                Sample chart
+              </span>
+            )}
+            {showSessionView && (
+              <button
+                type="button"
+                className={`session-mode-btn ${showExtendedBands ? 'session-mode-btn--active' : ''}`}
+                onClick={() => onToggleExtendedBands(!showExtendedBands)}
+                aria-pressed={showExtendedBands}
+                title="Toggle full 24-hour session timeline vs regular hours only"
+              >
+                {showExtendedBands ? '24h Sessions: On' : 'Regular Only'}
+              </button>
+            )}
           </div>
         )}
       </div>

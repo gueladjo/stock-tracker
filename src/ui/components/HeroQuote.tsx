@@ -80,12 +80,26 @@ export function HeroQuote({
     const startPriceText = formatPrice(rangePerf.baselinePrice, quote.assetClass);
     const startDateText =
       rangePerf.baselineTimestamp !== undefined
-        ? formatRangeBaselineDate(rangePerf.baselineTimestamp, activeRange, timezoneMode, quote.liveTimestamp)
+        ? formatRangeBaselineDate(
+            rangePerf.baselineTimestamp,
+            activeRange,
+            timezoneMode,
+            rangePerf.endTimestamp ?? quote.liveTimestamp,
+          )
         : undefined;
-    baselineLabel = startDateText ? `from ${startDateText} (${startPriceText})` : `from ${startPriceText}`;
-    baselineTooltip = startDateText
-      ? `${activeRange} change is measured from ${startDateText} (${startPriceText} ${quote.currency})`
-      : `${activeRange} change is measured from ${startPriceText} ${quote.currency}`;
+    if (rangePerf.quoteLagsChart && rangePerf.endTimestamp !== undefined) {
+      const endPriceText = formatPrice(rangePerf.endPrice, quote.assetClass);
+      const endTimeText = formatTimestamp(rangePerf.endTimestamp, timezoneMode);
+      baselineLabel = startDateText
+        ? `from ${startDateText} (${startPriceText}) to ${endPriceText} (${endTimeText})`
+        : `from ${startPriceText} to ${endPriceText} (${endTimeText})`;
+      baselineTooltip = `${activeRange} change reflects the latest chart bar at ${endTimeText} (${endPriceText} ${quote.currency}), newer than the headline quote time.`;
+    } else {
+      baselineLabel = startDateText ? `from ${startDateText} (${startPriceText})` : `from ${startPriceText}`;
+      baselineTooltip = startDateText
+        ? `${activeRange} change is measured from ${startDateText} (${startPriceText} ${quote.currency})`
+        : `${activeRange} change is measured from ${startPriceText} ${quote.currency}`;
+    }
   }
 
   const handleFollow = () => {

@@ -141,16 +141,23 @@ function TrackerWorkspace() {
     store.updateSettings({ theme: current === 'dark' ? 'light' : 'dark' });
   };
 
+  const workerIssues = store.issues.filter((i) => i.source === 'worker');
+  const krakenIssues = store.issues.filter((i) => i.source === 'kraken');
+  const primaryIssue = store.issues[0] ?? null;
+  const secondaryIssues = store.issues.slice(1);
+  const hasFeedIssue = store.issues.some((i) => i.source !== 'storage');
+  const hasWorkerIssue = workerIssues.length > 0;
+
   const dataBadge =
     settings.dataMode === 'worker'
-      ? store.issue?.source === 'worker'
-        ? store.issue.severity === 'error'
+      ? workerIssues.length > 0
+        ? workerIssues.some((i) => i.severity === 'error')
           ? { label: 'Worker Error', cls: 'status-chip--error' }
           : { label: 'Worker Degraded', cls: 'status-chip--warn' }
         : { label: 'Live · Worker', cls: 'status-chip--live' }
       : settings.dataMode === 'browser-direct'
-        ? store.issue?.source === 'kraken'
-          ? store.issue.severity === 'error'
+        ? krakenIssues.length > 0
+          ? krakenIssues.some((i) => i.severity === 'error')
             ? { label: 'Crypto Feed Error', cls: 'status-chip--error' }
             : { label: 'Crypto Partial', cls: 'status-chip--warn' }
           : { label: 'Live Crypto · Demo Stocks', cls: 'status-chip--hybrid' }
@@ -234,22 +241,33 @@ function TrackerWorkspace() {
         </div>
       </header>
 
-      {store.issue && (
+      {primaryIssue && (
         <div
-          className={`alert-banner alert-banner--${store.issue.severity}`}
-          role={store.issue.severity === 'error' ? 'alert' : 'status'}
+          className={`alert-banner alert-banner--${primaryIssue.severity}`}
+          role={primaryIssue.severity === 'error' ? 'alert' : 'status'}
           data-testid="data-issue-banner"
         >
           <div className="alert-banner__icon" aria-hidden="true">
-            {store.issue.severity === 'error' ? '!' : 'i'}
+            {primaryIssue.severity === 'error' ? '!' : 'i'}
           </div>
           <div className="alert-banner__content">
-            <strong className="alert-banner__title">{store.issue.title}</strong>
-            <p className="alert-banner__message">{store.issue.message}</p>
-            {store.issue.hint && <p className="alert-banner__hint">{store.issue.hint}</p>}
+            <strong className="alert-banner__title">{primaryIssue.title}</strong>
+            <p className="alert-banner__message">{primaryIssue.message}</p>
+            {primaryIssue.hint && <p className="alert-banner__hint">{primaryIssue.hint}</p>}
+            {secondaryIssues.map((extra, idx) => (
+              <div key={`${extra.source}-${idx}`} className="alert-banner__secondary">
+                <strong
+                  className={`alert-banner__secondary-title alert-banner__secondary-title--${extra.severity}`}
+                >
+                  {extra.title}
+                </strong>
+                <p className="alert-banner__message">{extra.message}</p>
+                {extra.hint && <p className="alert-banner__hint">{extra.hint}</p>}
+              </div>
+            ))}
           </div>
           <div className="alert-banner__actions">
-            {store.issue.source !== 'storage' && (
+            {hasFeedIssue && (
               <button type="button" className="alert-btn alert-btn--primary" onClick={store.refreshNow}>
                 Retry
               </button>
@@ -257,7 +275,7 @@ function TrackerWorkspace() {
             <button type="button" className="alert-btn" onClick={() => setSettingsOpen(true)}>
               Settings
             </button>
-            {settings.dataMode === 'worker' && store.issue.source === 'worker' && (
+            {settings.dataMode === 'worker' && hasWorkerIssue && (
               <button
                 type="button"
                 className="alert-btn"

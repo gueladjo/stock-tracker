@@ -1,4 +1,4 @@
-import { classifyTradingSession } from './sessions';
+import { classifyTradingSession, getEasternTimeParts } from './sessions';
 import type {
   AssetClass,
   ChartPoint,
@@ -302,6 +302,9 @@ export interface RangePerformance {
   baselinePrice: number;
   baselineTimestamp?: number;
   endPrice: number;
+  endTimestamp?: number;
+  /** True when the chart's final plotted bar is newer than the headline quote timestamp. */
+  quoteLagsChart?: boolean;
   isPositive: boolean;
 }
 
@@ -323,27 +326,67 @@ export function isChartSeriesStale(
   );
 }
 
+function isEasternClosingMinute(timestampMs: number): boolean {
+  if (!Number.isFinite(timestampMs)) return false;
+  const et = getEasternTimeParts(timestampMs);
+  return et.dayOfWeek >= 1 && et.dayOfWeek <= 5 && et.hour === 16 && et.minute === 0;
+}
+
+function isVerifiedClosingPrint(point: ChartPoint, series: ChartSeries, quote?: Quote): boolean {
+  if (series.range !== '1D' || point.session !== 'post') return false;
+  if (!isEasternClosingMinute(point.timestamp)) return false;
+  if (
+    series.regularCloseTime !== undefined &&
+    Number.isFinite(series.regularCloseTime) &&
+    Math.abs(point.timestamp - series.regularCloseTime) < 60_000
+  ) {
+    return true;
+  }
+  if (!quote || quote.symbol !== series.symbol || quote.source !== series.source) return false;
+  if (quote.assetClass !== 'equity' && quote.assetClass !== 'etf') return false;
+  if (!Number.isFinite(quote.regularTime)) return false;
+  if (point.timestamp === quote.regularTime) return true;
+  return (
+    Math.abs(point.timestamp - quote.regularTime) < 60_000 &&
+    Math.abs(point.price - quote.regularPrice) <= Math.max(1e-6, quote.regularPrice * 1e-6)
+  );
+}
+
 /**
  * Align the final chart point with the active quote's live 24h price when both come from the same
- * source and the quote is at least as fresh as the last chart bar. Keeps headline price, period
- * delta, and chart endpoint mathematically consistent across 1D and multi-day ranges.
+ * source and the quote is at least as fresh as the last chart bar. Also preserves verified 16:00 ET
+ * regular-session closing prints on 1D equity/ETF charts so Regular Only never drops the close.
  */
 export function alignChartSeriesPoints(series: ChartSeries, quote?: Quote): ChartPoint[] {
-  const base = series.points;
-  if (base.length === 0) return [];
-  if (!quote || quote.symbol !== series.symbol || quote.source !== series.source) return base;
+  const rawBase = series.points;
+  if (rawBase.length === 0) return [];
 
-  const last = base[base.length - 1]!;
+  let closingAdjusted = false;
+  const base = rawBase.map((pt) => {
+    if (isVerifiedClosingPrint(pt, series, quote)) {
+      closingAdjusted = true;
+      return { ...pt, session: 'regular' as const };
+    }
+    return pt;
+  });
+  const normalizedBase = closingAdjusted ? base : rawBase;
+
+  if (!quote || quote.symbol !== series.symbol || quote.source !== series.source) {
+    return normalizedBase;
+  }
+
+  const last = normalizedBase[normalizedBase.length - 1]!;
   if (
     finitePositive(quote.livePrice) &&
+    Number.isFinite(quote.liveTimestamp) &&
     quote.liveTimestamp >= last.timestamp &&
     quote.livePrice !== last.price
   ) {
     if (quote.liveTimestamp === last.timestamp) {
-      return [...base.slice(0, -1), { ...last, price: quote.livePrice }];
+      return [...normalizedBase.slice(0, -1), { ...last, price: quote.livePrice }];
     }
     return [
-      ...base,
+      ...normalizedBase,
       {
         timestamp: quote.liveTimestamp,
         price: quote.livePrice,
@@ -351,14 +394,15 @@ export function alignChartSeriesPoints(series: ChartSeries, quote?: Quote): Char
       },
     ];
   }
-  return base;
+  return normalizedBase;
 }
 
 /**
  * Compute headline performance metrics for the active chart range.
  * - `1D`: preserves the canonical 24h / intraday quote delta (`liveChange` / `liveChangePercent`).
- * - `5D`..`MAX`: computes change and percentage from the first point of the matching chart series
- *   to the current live price (when quote and chart share the same data source) or the last bar.
+ * - `5D`..`MAX`: computes change and percentage from the first point to the single resolved endpoint
+ *   of `alignChartSeriesPoints()` when quote and chart come from the same source. Never mixes a
+ *   fallback Demo chart's period return beside a live quote.
  */
 export function resolveRangePerformance(
   quote: Quote,
@@ -374,6 +418,7 @@ export function resolveRangePerformance(
       changePercent: quote.liveChangePercent,
       baselinePrice: quote.previousClose,
       endPrice: quote.livePrice,
+      endTimestamp: quote.liveTimestamp,
       isPositive: quote.liveChange >= 0,
     };
   }
@@ -390,7 +435,7 @@ export function resolveRangePerformance(
     };
   }
 
-  if (chart.points.length < 2) {
+  if (quote.source !== chart.source || chart.points.length < 2) {
     return {
       range,
       status: 'unavailable',
@@ -406,8 +451,9 @@ export function resolveRangePerformance(
   const first = aligned[0]!;
   const last = aligned[aligned.length - 1]!;
   const baselinePrice = first.price;
-  const endPrice =
-    quote.source === chart.source && finitePositive(quote.livePrice) ? quote.livePrice : last.price;
+  const endPrice = last.price;
+  const endTimestamp = last.timestamp;
+  const quoteLagsChart = Number.isFinite(quote.liveTimestamp) && quote.liveTimestamp < last.timestamp;
   const delta = computeDelta(endPrice, baselinePrice);
 
   return {
@@ -418,6 +464,8 @@ export function resolveRangePerformance(
     baselinePrice,
     baselineTimestamp: first.timestamp,
     endPrice,
+    endTimestamp,
+    quoteLagsChart,
     isPositive: delta.change >= 0,
   };
 }

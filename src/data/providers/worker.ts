@@ -105,6 +105,7 @@ interface WorkerChartPayload {
   currency?: string;
   previousClose?: number;
   assetClass?: AssetClass;
+  regularCloseTime?: number;
   points: { timestamp: number; price: number; volume?: number; session?: TradingSession }[];
 }
 
@@ -421,11 +422,19 @@ export async function fetchWorkerChart(
       session: pt.session ?? classifyTradingSession(pt.timestamp, assetClass),
     }));
 
+  const regularCloseTime =
+    typeof body.regularCloseTime === 'number' &&
+    Number.isFinite(body.regularCloseTime) &&
+    body.regularCloseTime > 0
+      ? body.regularCloseTime
+      : undefined;
+
   return {
     symbol: normalized,
     range,
     currency: body.currency || fallback.currency,
     previousClose: body.previousClose ?? points[0]?.price ?? 0,
+    ...(regularCloseTime !== undefined ? { regularCloseTime } : {}),
     points,
     sessionBands: range === '1D' ? computeSessionBands(points) : [],
     source: 'worker',

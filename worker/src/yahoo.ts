@@ -50,7 +50,13 @@ export interface NormalizedWorkerChart {
   currency: string;
   previousClose: number;
   assetClass: WorkerAssetClass;
-  points: { timestamp: number; price: number; volume?: number }[];
+  regularCloseTime?: number;
+  points: {
+    timestamp: number;
+    price: number;
+    volume?: number;
+    session?: 'overnight' | 'pre' | 'regular' | 'post' | 'continuous' | 'closed';
+  }[];
 }
 
 export interface NormalizedSearchItem {
@@ -362,6 +368,20 @@ const WORKER_WEEKDAYS: Record<string, number> = {
   Fri: 5,
   Sat: 6,
 };
+
+function isWorkerEasternClosingMinute(timestampMs: number): boolean {
+  const parts = workerEtFormatter.formatToParts(new Date(timestampMs));
+  let weekday = 'Mon';
+  let hour = 0;
+  let minute = 0;
+  for (const p of parts) {
+    if (p.type === 'weekday') weekday = p.value;
+    else if (p.type === 'hour') hour = Number(p.value) % 24;
+    else if (p.type === 'minute') minute = Number(p.value);
+  }
+  const day = WORKER_WEEKDAYS[weekday] ?? 1;
+  return day >= 1 && day <= 5 && hour === 16 && minute === 0;
+}
 
 /**
  * Standalone DST-aware US Eastern Time session classifier for equity/ETF fallback ticks
@@ -840,20 +860,46 @@ export async function fetchYahooChart(
     typeof meta.instrumentType === 'string' ? meta.instrumentType : undefined,
     sym,
   );
+  const isEquityLike = assetClass === 'equity' || assetClass === 'etf';
+  const currentPeriod =
+    meta.currentTradingPeriod && typeof meta.currentTradingPeriod === 'object'
+      ? (meta.currentTradingPeriod as { regular?: { end?: unknown } })
+      : undefined;
+  const regPeriodEndMs = toMs(currentPeriod?.regular?.end);
+  const regMarketTimeMs = toMs(meta.regularMarketTime);
+  const regularCloseTime =
+    range === '1D' && isEquityLike
+      ? regPeriodEndMs !== undefined && isWorkerEasternClosingMinute(regPeriodEndMs)
+        ? regPeriodEndMs
+        : regMarketTimeMs !== undefined && isWorkerEasternClosingMinute(regMarketTimeMs)
+          ? regMarketTimeMs
+          : undefined
+      : undefined;
+
   const timestamps = first.timestamp ?? [];
   const closes = first.indicators?.quote?.[0]?.close ?? [];
   const volumes = first.indicators?.quote?.[0]?.volume ?? [];
 
-  const points: { timestamp: number; price: number; volume?: number }[] = [];
+  const points: {
+    timestamp: number;
+    price: number;
+    volume?: number;
+    session?: 'overnight' | 'pre' | 'regular' | 'post' | 'continuous' | 'closed';
+  }[] = [];
   for (let i = 0; i < timestamps.length; i++) {
     const t = toMs(timestamps[i]);
     const c = closes[i];
     if (t === undefined || typeof c !== 'number' || !Number.isFinite(c) || c <= 0) continue;
     const v = volumes[i];
+    const isClosingPrint =
+      regularCloseTime !== undefined &&
+      isWorkerEasternClosingMinute(t) &&
+      Math.abs(t - regularCloseTime) < 60_000;
     points.push({
       timestamp: t,
       price: c,
       volume: typeof v === 'number' && Number.isFinite(v) ? v : undefined,
+      ...(isClosingPrint ? { session: 'regular' as const } : {}),
     });
   }
 
@@ -880,6 +926,7 @@ export async function fetchYahooChart(
       currency: typeof meta.currency === 'string' ? meta.currency.toUpperCase() : 'USD',
       previousClose: num(meta.chartPreviousClose) ?? num(meta.previousClose) ?? points[0]!.price,
       assetClass,
+      ...(regularCloseTime !== undefined ? { regularCloseTime } : {}),
       points,
     },
   };

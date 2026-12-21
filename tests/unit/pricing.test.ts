@@ -315,7 +315,7 @@ describe('resolveRangePerformance and chart series alignment', () => {
     expect(isChartSeriesStale({ ...oneYearSeries, source: 'demo' }, 'META', '1Y', true, 'worker')).toBe(true);
   });
 
-  it('avoids mixing prices across mismatched quote and fallback chart sources', () => {
+  it('withholds multi-day period return when quote and fallback chart come from mismatched sources', () => {
     const demoFallbackSeries: ChartSeries = {
       ...oneYearSeries,
       source: 'demo',
@@ -325,10 +325,153 @@ describe('resolveRangePerformance and chart series alignment', () => {
       ],
     };
     const perf = resolveRangePerformance(metaQuote, '1Y', demoFallbackSeries, false);
-    expect(perf.status).toBe('ready');
-    expect(perf.endPrice).toBe(600.0);
-    expect(perf.change).toBeCloseTo(100.0, 4);
-    expect(perf.changePercent).toBeCloseTo(20.0, 4);
+    expect(perf.status).toBe('unavailable');
+
+    // Same-source Demo quote + Demo chart continues to compute period return normally
+    const demoQuote = { ...metaQuote, source: 'demo' as const };
+    const demoPerf = resolveRangePerformance(demoQuote, '1Y', demoFallbackSeries, false);
+    expect(demoPerf.status).toBe('ready');
+    expect(demoPerf.endPrice).toBe(718.4);
+    expect(demoPerf.change).toBeCloseTo(218.4, 4);
+  });
+
+  it('reconciles a single chart/headline endpoint when quote timestamp is older, equal, or newer than the last bar', () => {
+    const barEnd = Date.parse('2026-12-17T21:00:00Z');
+    const risingSeries: ChartSeries = {
+      symbol: 'META',
+      range: '1Y',
+      currency: 'USD',
+      previousClose: 100,
+      points: [
+        { timestamp: Date.parse('2025-12-18T21:00:00Z'), price: 100, session: 'regular' },
+        { timestamp: barEnd, price: 110, session: 'regular' },
+      ],
+      sessionBands: [],
+      source: 'worker',
+      fetchedAt: barEnd,
+    };
+
+    // Older / cached quote (5 minutes before last bar) must NOT invert rising chart (+10%) to -10%
+    const olderQuote = resolveQuote(
+      {
+        symbol: 'META',
+        name: 'Meta Platforms Inc',
+        exchange: 'NASDAQ',
+        currency: 'USD',
+        assetClass: 'equity',
+        supports24h: true,
+        previousClose: 95,
+        regularPrice: 90,
+        regularTime: barEnd - 5 * 60_000,
+        source: 'worker',
+        fetchedAt: barEnd - 5 * 60_000,
+        cached: true,
+      },
+      barEnd - 5 * 60_000,
+    );
+    const alignedOlder = alignChartSeriesPoints(risingSeries, olderQuote);
+    const perfOlder = resolveRangePerformance(olderQuote, '1Y', risingSeries, false);
+    expect(alignedOlder[alignedOlder.length - 1]!.price).toBe(110);
+    expect(perfOlder.status).toBe('ready');
+    expect(perfOlder.endPrice).toBe(110);
+    expect(perfOlder.endTimestamp).toBe(barEnd);
+    expect(perfOlder.change).toBeCloseTo(10, 4);
+    expect(perfOlder.changePercent).toBeCloseTo(10, 4);
+    expect(perfOlder.isPositive).toBe(true);
+    expect(perfOlder.quoteLagsChart).toBe(true);
+
+    // Equal timestamp replaces last bar price and does not flag quoteLagsChart
+    const equalQuote = { ...olderQuote, livePrice: 112, liveTimestamp: barEnd, cached: false };
+    const alignedEqual = alignChartSeriesPoints(risingSeries, equalQuote);
+    const perfEqual = resolveRangePerformance(equalQuote, '1Y', risingSeries, false);
+    expect(alignedEqual.length).toBe(2);
+    expect(alignedEqual[1]!.price).toBe(112);
+    expect(perfEqual.endPrice).toBe(112);
+    expect(perfEqual.changePercent).toBeCloseTo(12, 4);
+    expect(perfEqual.quoteLagsChart).toBe(false);
+
+    // Newer timestamp appends live point and uses it for both chart and headline
+    const newerQuote = { ...olderQuote, livePrice: 115, liveTimestamp: barEnd + 60_000, cached: false };
+    const alignedNewer = alignChartSeriesPoints(risingSeries, newerQuote);
+    const perfNewer = resolveRangePerformance(newerQuote, '1Y', risingSeries, false);
+    expect(alignedNewer.length).toBe(3);
+    expect(alignedNewer[2]!.price).toBe(115);
+    expect(perfNewer.endPrice).toBe(115);
+    expect(perfNewer.endTimestamp).toBe(barEnd + 60_000);
+    expect(perfNewer.changePercent).toBeCloseTo(15, 4);
+    expect(perfNewer.quoteLagsChart).toBe(false);
+  });
+
+  it('preserves verified 16:00 ET regular closing prints in winter (EST) and summer (EDT) while keeping after-hours post', () => {
+    // Winter EST: 15:55 EST = 20:55Z, 16:00 EST = 21:00Z, 16:05 EST = 21:05Z
+    const estClose = Date.parse('2026-12-17T21:00:00Z');
+    const winterSeries: ChartSeries = {
+      symbol: 'META',
+      range: '1D',
+      currency: 'USD',
+      previousClose: 703.8,
+      points: [
+        { timestamp: estClose - 5 * 60_000, price: 711.9, session: 'regular' },
+        { timestamp: estClose, price: 712.46, session: 'post' },
+        { timestamp: estClose + 5 * 60_000, price: 713.1, session: 'post' },
+      ],
+      sessionBands: [],
+      source: 'worker',
+      fetchedAt: estClose + 5 * 60_000,
+    };
+    const alignedWinter = alignChartSeriesPoints(winterSeries, metaQuote);
+    expect(alignedWinter.filter((p) => p.session === 'regular').map((p) => p.price)).toEqual([711.9, 712.46]);
+    expect(alignedWinter[2]!.session).toBe('post');
+
+    // Summer EDT: 15:55 EDT = 19:55Z, 16:00 EDT = 20:00Z, 16:05 EDT = 20:05Z
+    const edtClose = Date.parse('2026-07-15T20:00:00Z');
+    const summerQuote = resolveQuote(
+      {
+        symbol: 'AAPL',
+        name: 'Apple Inc',
+        exchange: 'NASDAQ',
+        currency: 'USD',
+        assetClass: 'equity',
+        supports24h: true,
+        previousClose: 220,
+        regularPrice: 225,
+        regularTime: edtClose,
+        postMarketPrice: 226,
+        postMarketTime: edtClose + 5 * 60_000,
+        source: 'worker',
+        fetchedAt: edtClose + 5 * 60_000,
+      },
+      edtClose + 5 * 60_000,
+    );
+    const summerSeries: ChartSeries = {
+      symbol: 'AAPL',
+      range: '1D',
+      currency: 'USD',
+      previousClose: 220,
+      points: [
+        { timestamp: edtClose - 5 * 60_000, price: 224.5, session: 'regular' },
+        { timestamp: edtClose, price: 225, session: 'post' },
+        { timestamp: edtClose + 5 * 60_000, price: 226, session: 'post' },
+      ],
+      sessionBands: [],
+      source: 'worker',
+      fetchedAt: edtClose + 5 * 60_000,
+    };
+    const alignedSummer = alignChartSeriesPoints(summerSeries, summerQuote);
+    expect(alignedSummer.filter((p) => p.session === 'regular').map((p) => p.price)).toEqual([224.5, 225]);
+    expect(alignedSummer[2]!.session).toBe('post');
+
+    // Extended-only series (no 16:00 closing print) remains 0 regular points
+    const extOnlySeries: ChartSeries = {
+      ...summerSeries,
+      points: [
+        { timestamp: edtClose + 5 * 60_000, price: 225.5, session: 'post' },
+        { timestamp: edtClose + 10 * 60_000, price: 226.0, session: 'post' },
+      ],
+    };
+    expect(alignChartSeriesPoints(extOnlySeries, summerQuote).filter((p) => p.session === 'regular')).toEqual(
+      [],
+    );
   });
 
   it('aligns final chart point to newer same-source livePrice across multi-day ranges', () => {
