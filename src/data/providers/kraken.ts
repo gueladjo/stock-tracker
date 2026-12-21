@@ -62,6 +62,29 @@ function matchKrakenEntry<T>(result: Record<string, T>, symbol: string): T | und
   return undefined;
 }
 
+function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    promise.catch(() => {});
+    return Promise.reject(new DOMException('The operation was aborted.', 'AbortError'));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(new DOMException('The operation was aborted.', 'AbortError'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
 async function fetchKrakenJson<T>(
   url: string,
   label: string,
@@ -84,16 +107,17 @@ async function fetchKrakenJson<T>(
     controller.abort();
   }, timeoutMs);
 
-  let res: Response;
   try {
-    res = await fetchFn(url, { signal: controller.signal });
+    const res = await raceWithAbort(fetchFn(url, { signal: controller.signal }), controller.signal);
+    if (!res.ok) {
+      throw new Error(`Kraken ${label} request failed (${res.status})`);
+    }
+    return (await raceWithAbort(res.json(), controller.signal)) as KrakenResponse<T>;
   } catch (err) {
-    clearTimeout(timer);
-    signal?.removeEventListener('abort', onExternalAbort);
     if (signal?.aborted && !timedOut) {
       throw err;
     }
-    if (timedOut || (err instanceof DOMException && err.name === 'AbortError')) {
+    if (timedOut || controller.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
       throw new Error(`Kraken ${label} request timed out after ${Math.round(timeoutMs / 1000)}s`);
     }
     throw err;
@@ -101,11 +125,6 @@ async function fetchKrakenJson<T>(
     clearTimeout(timer);
     signal?.removeEventListener('abort', onExternalAbort);
   }
-
-  if (!res.ok) {
-    throw new Error(`Kraken ${label} request failed (${res.status})`);
-  }
-  return (await res.json()) as KrakenResponse<T>;
 }
 
 export async function fetchKrakenQuotes(

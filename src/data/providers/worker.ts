@@ -155,15 +155,48 @@ function currentOriginHint(): string {
   return 'your site origin';
 }
 
-async function readErrorBody(res: Response): Promise<{ error?: string; detail?: string; code?: string }> {
-  try {
-    const data = (await res.json()) as { error?: unknown; detail?: unknown; code?: unknown };
-    return {
-      error: typeof data.error === 'string' ? data.error : undefined,
-      detail: typeof data.detail === 'string' ? data.detail : undefined,
-      code: typeof data.code === 'string' ? data.code : undefined,
+function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    promise.catch(() => {});
+    return Promise.reject(new DOMException('The operation was aborted.', 'AbortError'));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(new DOMException('The operation was aborted.', 'AbortError'));
     };
-  } catch {
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
+async function readErrorBody(
+  res: Response,
+  signal: AbortSignal,
+): Promise<{ error?: string; detail?: string; code?: string }> {
+  try {
+    const data = (await raceWithAbort(res.json(), signal)) as {
+      error?: unknown;
+      detail?: unknown;
+      code?: unknown;
+    };
+    return {
+      error: typeof data?.error === 'string' ? data.error : undefined,
+      detail: typeof data?.detail === 'string' ? data.detail : undefined,
+      code: typeof data?.code === 'string' ? data.code : undefined,
+    };
+  } catch (err) {
+    if (signal.aborted) {
+      throw err;
+    }
     return {};
   }
 }
@@ -243,52 +276,80 @@ async function fetchWorkerJson<T>(
     controller.abort();
   }, timeoutMs);
 
-  let res: Response;
   try {
-    res = await fetchFn(url, { signal: controller.signal });
-  } catch (err) {
-    clearTimeout(timer);
-    signal?.removeEventListener('abort', onExternalAbort);
-    if (signal?.aborted && !timedOut) {
-      throw err;
-    }
-    if (timedOut || (err instanceof DOMException && err.name === 'AbortError')) {
+    let res: Response;
+    try {
+      res = await raceWithAbort(fetchFn(url, { signal: controller.signal }), controller.signal);
+    } catch (err) {
+      if (signal?.aborted && !timedOut) {
+        throw err;
+      }
+      if (timedOut || (err instanceof DOMException && err.name === 'AbortError')) {
+        throw new WorkerRequestError({
+          code: 'TIMEOUT',
+          title: 'Cloudflare Worker timed out',
+          message: `The Worker did not respond within ${Math.round(timeoutMs / 1000)}s.`,
+          hint: 'Check your internet connection, verify the Worker URL in Settings, or check Cloudflare status.',
+        });
+      }
+      const origin = currentOriginHint();
       throw new WorkerRequestError({
-        code: 'TIMEOUT',
-        title: 'Cloudflare Worker timed out',
-        message: `The Worker did not respond within ${Math.round(timeoutMs / 1000)}s.`,
-        hint: 'Check your internet connection, verify the Worker URL in Settings, or check Cloudflare status.',
+        code: 'NETWORK_OR_CORS',
+        title: 'Could not reach Cloudflare Worker',
+        message:
+          'The browser could not connect to your Worker URL (network error, wrong domain, or blocked by CORS).',
+        hint: `Confirm the URL in Settings, verify \`npx wrangler deploy\` succeeded, and ensure ALLOWED_ORIGINS includes "${origin}" (or "*").`,
       });
     }
-    const origin = currentOriginHint();
-    throw new WorkerRequestError({
-      code: 'NETWORK_OR_CORS',
-      title: 'Could not reach Cloudflare Worker',
-      message:
-        'The browser could not connect to your Worker URL (network error, wrong domain, or blocked by CORS).',
-      hint: `Confirm the URL in Settings, verify \`npx wrangler deploy\` succeeded, and ensure ALLOWED_ORIGINS includes "${origin}" (or "*").`,
-    });
+
+    if (!res.ok) {
+      let errBody: { error?: string; detail?: string; code?: string };
+      try {
+        errBody = await readErrorBody(res, controller.signal);
+      } catch (err) {
+        if (signal?.aborted && !timedOut) {
+          throw err;
+        }
+        throw new WorkerRequestError({
+          code: 'TIMEOUT',
+          title: 'Cloudflare Worker timed out',
+          message: `The Worker did not finish sending its response within ${Math.round(timeoutMs / 1000)}s.`,
+          hint: 'Check your internet connection, verify the Worker URL in Settings, or check Cloudflare status.',
+        });
+      }
+      throw classifyHttpError(res.status, errBody, endpointLabel);
+    }
+
+    try {
+      return (await raceWithAbort(res.json(), controller.signal)) as T;
+    } catch (err) {
+      if (signal?.aborted && !timedOut) {
+        throw err;
+      }
+      if (
+        timedOut ||
+        controller.signal.aborted ||
+        (err instanceof DOMException && err.name === 'AbortError')
+      ) {
+        throw new WorkerRequestError({
+          code: 'TIMEOUT',
+          title: 'Cloudflare Worker timed out',
+          message: `The Worker did not finish sending its response within ${Math.round(timeoutMs / 1000)}s.`,
+          hint: 'Check your internet connection, verify the Worker URL in Settings, or check Cloudflare status.',
+        });
+      }
+      throw new WorkerRequestError({
+        code: 'INVALID_RESPONSE',
+        httpStatus: res.status,
+        title: 'Cloudflare Worker returned invalid JSON',
+        message:
+          'The URL responded with non-JSON content (it may point to a webpage instead of the Worker API).',
+        hint: 'Verify the Worker URL points to your `stock-tracker-24h-proxy` Workers deployment.',
+      });
+    }
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', onExternalAbort);
-  }
-
-  if (!res.ok) {
-    const errBody = await readErrorBody(res);
-    throw classifyHttpError(res.status, errBody, endpointLabel);
-  }
-
-  try {
-    return (await res.json()) as T;
-  } catch {
-    throw new WorkerRequestError({
-      code: 'INVALID_RESPONSE',
-      httpStatus: res.status,
-      title: 'Cloudflare Worker returned invalid JSON',
-      message:
-        'The URL responded with non-JSON content (it may point to a webpage instead of the Worker API).',
-      hint: 'Verify the Worker URL points to your `stock-tracker-24h-proxy` Workers deployment.',
-    });
   }
 }
 

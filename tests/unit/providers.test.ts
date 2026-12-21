@@ -389,6 +389,43 @@ describe('market data providers and orchestrator', () => {
     expect(aborted.quotes).toEqual({});
   });
 
+  it('enforces timeouts and caller cancellation while reading stalled response bodies after headers arrive', async () => {
+    const stalledBodyResponse = (status = 200): Response =>
+      ({
+        ok: status >= 200 && status < 300,
+        status,
+        json: () => new Promise(() => {}),
+      }) as unknown as Response;
+
+    const stalledWorkerOk: typeof fetch = async () => stalledBodyResponse(200);
+    await expect(
+      fetchWorkerQuotes('https://proxy.example.workers.dev', ['META'], stalledWorkerOk, DEMO_NOW_MS, 25),
+    ).rejects.toThrow(/did not finish sending/i);
+
+    const stalledWorkerErr: typeof fetch = async () => stalledBodyResponse(502);
+    await expect(
+      fetchWorkerQuotes('https://proxy.example.workers.dev', ['META'], stalledWorkerErr, DEMO_NOW_MS, 25),
+    ).rejects.toThrow(/did not finish sending/i);
+
+    const stalledKrakenOk: typeof fetch = async () => stalledBodyResponse(200);
+    await expect(fetchKrakenQuotes(['BTC-USD'], stalledKrakenOk, DEMO_NOW_MS, 25)).rejects.toThrow(
+      /timed out/i,
+    );
+
+    // Caller cancellation while body is stalled rejects with AbortError, not timeout
+    const caller = new AbortController();
+    const pending = fetchWorkerQuotes(
+      'https://proxy.example.workers.dev',
+      ['META'],
+      stalledWorkerOk,
+      DEMO_NOW_MS,
+      5_000,
+      caller.signal,
+    );
+    setTimeout(() => caller.abort(), 10);
+    await expect(pending).rejects.toThrow(/aborted/i);
+  });
+
   it('sanitizes malformed remote quote fields and rejects mismatched or unusable Worker charts', async () => {
     const weirdQuoteFetch: typeof fetch = async () =>
       mockJsonResponse({

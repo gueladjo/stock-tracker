@@ -157,20 +157,70 @@ function toMs(epochSec: unknown): number | undefined {
   return epochSec > 1e12 ? epochSec : epochSec * 1000;
 }
 
-export const YAHOO_AUTH_TIMEOUT_MS = 3_500;
+export const WORKER_REQUEST_BUDGET_MS = 8_500;
+export const V8_FALLBACK_RESERVE_MS = 3_500;
+export const YAHOO_AUTH_TIMEOUT_MS = 2_000;
+export const YAHOO_V7_HOST_TIMEOUT_MS = 2_200;
 export const YAHOO_DATA_TIMEOUT_MS = 6_500;
-export const CNBC_ENRICH_TIMEOUT_MS = 3_500;
+export const CNBC_ENRICH_TIMEOUT_MS = 2_500;
+export const CHART_STITCH_MIN_BUDGET_MS = 1_500;
 
-async function fetchWithTimeout(
-  fetchFn: typeof fetch,
-  url: string,
-  init: RequestInit,
-  timeoutMs: number,
-): Promise<Response> {
+class RequestBudget {
+  private readonly deadlineMs: number;
+
+  constructor(budgetMs: number) {
+    this.deadlineMs = Date.now() + budgetMs;
+  }
+
+  remaining(): number {
+    return Math.max(0, this.deadlineMs - Date.now());
+  }
+
+  cap(maxMs: number, reserveMs = 0): number {
+    return Math.max(0, Math.min(maxMs, this.remaining() - reserveMs));
+  }
+}
+
+function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    promise.catch(() => {});
+    return Promise.reject(new DOMException('The operation was aborted.', 'AbortError'));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(new DOMException('The operation was aborted.', 'AbortError'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
+async function withTimeout<T>(timeoutMs: number, task: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  if (timeoutMs <= 0) {
+    throw new Error('Upstream request budget exhausted');
+  }
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
   try {
-    return await fetchFn(url, { ...init, signal: controller.signal });
+    return await raceWithAbort(task(controller.signal), controller.signal);
+  } catch (err) {
+    if (timedOut) {
+      throw new Error(`Upstream request timed out after ${Math.max(1, Math.round(timeoutMs / 1000))}s`);
+    }
+    throw err;
   } finally {
     clearTimeout(timer);
   }
@@ -187,10 +237,14 @@ function positiveNum(v: unknown): number | undefined {
 async function parseJsonBody<T>(
   res: Response,
   context: string,
+  signal: AbortSignal,
 ): Promise<{ ok: true; data: T } | { ok: false; error: string }> {
   try {
-    return { ok: true, data: (await res.json()) as T };
-  } catch {
+    return { ok: true, data: (await raceWithAbort(res.json(), signal)) as T };
+  } catch (err) {
+    if (signal.aborted) {
+      throw err;
+    }
     return { ok: false, error: `${context} returned invalid JSON` };
   }
 }
@@ -288,37 +342,45 @@ function extractCookieHeader(headers: Headers): string {
 async function getYahooAuth(
   fetchFn: typeof fetch,
   nowMs = Date.now(),
+  budget?: RequestBudget,
+  reserveMs = 0,
 ): Promise<{ cookie: string; crumb: string; cached: boolean } | null> {
   if (crumbCache && crumbCache.expiresAt > nowMs) {
     return { cookie: crumbCache.cookie, crumb: crumbCache.crumb, cached: true };
   }
+  const cookieTimeout = budget ? budget.cap(YAHOO_AUTH_TIMEOUT_MS, reserveMs) : YAHOO_AUTH_TIMEOUT_MS;
+  if (cookieTimeout < 150) return null;
   try {
-    const cookieRes = await fetchWithTimeout(
-      fetchFn,
-      'https://fc.yahoo.com',
-      { headers: YAHOO_AUTH_HEADERS, redirect: 'manual' },
-      YAHOO_AUTH_TIMEOUT_MS,
-    );
-    const cookie = extractCookieHeader(cookieRes.headers);
+    const cookie = await withTimeout(cookieTimeout, async (signal) => {
+      const cookieRes = await fetchFn('https://fc.yahoo.com', {
+        headers: YAHOO_AUTH_HEADERS,
+        redirect: 'manual',
+        signal,
+      });
+      return extractCookieHeader(cookieRes.headers);
+    });
     if (!cookie) return null;
 
-    for (const host of YAHOO_HOSTS) {
+    for (let i = 0; i < YAHOO_HOSTS.length; i++) {
+      const host = YAHOO_HOSTS[i]!;
+      const hostsLeft = YAHOO_HOSTS.length - i;
+      const avail = budget ? budget.cap(YAHOO_AUTH_TIMEOUT_MS, reserveMs) : YAHOO_AUTH_TIMEOUT_MS;
+      const crumbTimeout = Math.floor(avail / hostsLeft);
+      if (crumbTimeout < 150) break;
       try {
-        const crumbRes = await fetchWithTimeout(
-          fetchFn,
-          `https://${host}/v1/test/getcrumb`,
-          {
+        const crumb = await withTimeout(crumbTimeout, async (signal) => {
+          const crumbRes = await fetchFn(`https://${host}/v1/test/getcrumb`, {
             headers: {
               'User-Agent': YAHOO_UA,
               Accept: '*/*',
               'Accept-Language': 'en-US,en;q=0.9',
               Cookie: cookie,
             },
-          },
-          YAHOO_AUTH_TIMEOUT_MS,
-        );
-        if (!crumbRes.ok) continue;
-        const crumb = (await crumbRes.text()).trim();
+            signal,
+          });
+          if (!crumbRes.ok) return '';
+          return (await raceWithAbort(crumbRes.text(), signal)).trim();
+        });
         if (!crumb || crumb.startsWith('<')) continue;
 
         crumbCache = { cookie, crumb, expiresAt: nowMs + 30 * 60_000 };
@@ -456,7 +518,9 @@ function parseCompactStat(v: unknown): number | undefined {
 async function fetchCnbcFundamentals(
   symbols: readonly string[],
   fetchFn: typeof fetch,
+  timeoutMs = CNBC_ENRICH_TIMEOUT_MS,
 ): Promise<Record<string, FundamentalStats>> {
+  if (timeoutMs < 200) return {};
   const cnbcToYahoo = new Map<string, string>();
   const cnbcSymbols: string[] = [];
   for (const sym of symbols) {
@@ -471,44 +535,46 @@ async function fetchCnbcFundamentals(
 
   const url = `https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols=${encodeURIComponent(cnbcSymbols.join('|'))}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json&events=1`;
   try {
-    const res = await fetchWithTimeout(fetchFn, url, { headers: YAHOO_JSON_HEADERS }, CNBC_ENRICH_TIMEOUT_MS);
-    if (!res.ok) return {};
-    const parsed = await parseJsonBody<{
-      FormattedQuoteResult?: {
-        FormattedQuote?: Record<string, unknown> | Record<string, unknown>[];
-      };
-    }>(res, 'CNBC quote fundamentals');
-    if (!parsed.ok) return {};
-    const rawItems = parsed.data.FormattedQuoteResult?.FormattedQuote;
-    const items = Array.isArray(rawItems) ? rawItems : rawItems ? [rawItems] : [];
+    return await withTimeout(timeoutMs, async (signal) => {
+      const res = await fetchFn(url, { headers: YAHOO_JSON_HEADERS, signal });
+      if (!res.ok) return {};
+      const parsed = await parseJsonBody<{
+        FormattedQuoteResult?: {
+          FormattedQuote?: Record<string, unknown> | Record<string, unknown>[];
+        };
+      }>(res, 'CNBC quote fundamentals', signal);
+      if (!parsed.ok) return {};
+      const rawItems = parsed.data.FormattedQuoteResult?.FormattedQuote;
+      const items = Array.isArray(rawItems) ? rawItems : rawItems ? [rawItems] : [];
 
-    const out: Record<string, FundamentalStats> = {};
-    for (const item of items) {
-      if (!item || typeof item !== 'object') continue;
-      if (item.code !== 0 && item.code !== '0') continue;
-      const cnbcSym = typeof item.symbol === 'string' ? item.symbol.trim().toUpperCase() : '';
-      const yahooSym = cnbcToYahoo.get(cnbcSym);
-      if (!yahooSym) continue;
+      const out: Record<string, FundamentalStats> = {};
+      for (const item of items) {
+        if (!item || typeof item !== 'object') continue;
+        if (item.code !== 0 && item.code !== '0') continue;
+        const cnbcSym = typeof item.symbol === 'string' ? item.symbol.trim().toUpperCase() : '';
+        const yahooSym = cnbcToYahoo.get(cnbcSym);
+        if (!yahooSym) continue;
 
-      const eventData =
-        item.EventData && typeof item.EventData === 'object'
-          ? (item.EventData as Record<string, unknown>)
-          : undefined;
-      const annualDiv = parsePositiveStringNumber(item.dividend);
-      const divAmount = parsePositiveStringNumber(eventData?.div_amount);
-      const quarterlyDividend =
-        divAmount ?? (annualDiv !== undefined ? Number((annualDiv / 4).toFixed(4)) : undefined);
+        const eventData =
+          item.EventData && typeof item.EventData === 'object'
+            ? (item.EventData as Record<string, unknown>)
+            : undefined;
+        const annualDiv = parsePositiveStringNumber(item.dividend);
+        const divAmount = parsePositiveStringNumber(eventData?.div_amount);
+        const quarterlyDividend =
+          divAmount ?? (annualDiv !== undefined ? Number((annualDiv / 4).toFixed(4)) : undefined);
 
-      out[yahooSym] = {
-        open: parsePositiveStringNumber(item.open),
-        marketCap: parseCompactStat(item.mktcapView),
-        peRatio: parsePositiveStringNumber(item.pe),
-        avgVolume: parseCompactStat(item.tendayavgvol),
-        dividendYield: parsePositiveStringNumber(item.dividendyield),
-        quarterlyDividend,
-      };
-    }
-    return out;
+        out[yahooSym] = {
+          open: parsePositiveStringNumber(item.open),
+          marketCap: parseCompactStat(item.mktcapView),
+          peRatio: parsePositiveStringNumber(item.pe),
+          avgVolume: parseCompactStat(item.tendayavgvol),
+          dividendYield: parsePositiveStringNumber(item.dividendyield),
+          quarterlyDividend,
+        };
+      }
+      return out;
+    });
   } catch {
     return {};
   }
@@ -518,34 +584,56 @@ async function fetchQuoteFromChartFallback(
   symbol: string,
   fetchFn: typeof fetch,
   nowMs: number,
+  timeoutMs = YAHOO_DATA_TIMEOUT_MS,
 ): Promise<{ quote: NormalizedWorkerQuote | null; error?: string; notFound?: boolean }> {
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=1d&interval=5m&includePrePost=true`;
-  let res: Response;
+  let outcome:
+    | {
+        ok: true;
+        body: {
+          chart?: {
+            error?: { description?: string; code?: string };
+            result?: Array<{
+              meta?: Record<string, unknown>;
+              timestamp?: number[];
+              indicators?: { quote?: Array<{ open?: (number | null)[]; close?: (number | null)[] }> };
+            }>;
+          };
+        };
+      }
+    | { ok: false; error: string; notFound?: boolean };
+
   try {
-    res = await fetchWithTimeout(fetchFn, url, { headers: YAHOO_JSON_HEADERS }, YAHOO_DATA_TIMEOUT_MS);
+    outcome = await withTimeout(timeoutMs, async (signal) => {
+      const res = await fetchFn(url, { headers: YAHOO_JSON_HEADERS, signal });
+      if (res.status === 404) {
+        return { ok: false as const, notFound: true, error: `Symbol ${symbol} not found on Yahoo Finance` };
+      }
+      if (!res.ok) {
+        return { ok: false as const, error: `Yahoo Finance returned HTTP ${res.status}` };
+      }
+      const parsed = await parseJsonBody<{
+        chart?: {
+          error?: { description?: string; code?: string };
+          result?: Array<{
+            meta?: Record<string, unknown>;
+            timestamp?: number[];
+            indicators?: { quote?: Array<{ open?: (number | null)[]; close?: (number | null)[] }> };
+          }>;
+        };
+      }>(res, 'Yahoo Finance chart fallback', signal);
+      if (!parsed.ok) {
+        return { ok: false as const, error: parsed.error };
+      }
+      return { ok: true as const, body: parsed.data };
+    });
   } catch (err) {
     return { quote: null, error: err instanceof Error ? err.message : 'Upstream network error' };
   }
-  if (res.status === 404) {
-    return { quote: null, notFound: true, error: `Symbol ${symbol} not found on Yahoo Finance` };
+  if (!outcome.ok) {
+    return { quote: null, error: outcome.error, notFound: outcome.notFound };
   }
-  if (!res.ok) {
-    return { quote: null, error: `Yahoo Finance returned HTTP ${res.status}` };
-  }
-  const parsed = await parseJsonBody<{
-    chart?: {
-      error?: { description?: string; code?: string };
-      result?: Array<{
-        meta?: Record<string, unknown>;
-        timestamp?: number[];
-        indicators?: { quote?: Array<{ open?: (number | null)[]; close?: (number | null)[] }> };
-      }>;
-    };
-  }>(res, 'Yahoo Finance chart fallback');
-  if (!parsed.ok) {
-    return { quote: null, error: parsed.error };
-  }
-  const body = parsed.data;
+  const body = outcome.body;
   if (body.chart?.error) {
     const code = (body.chart.error.code ?? '').toLowerCase();
     return {
@@ -676,42 +764,52 @@ async function fetchYahooV7Batch(
   auth: { cookie: string; crumb: string },
   fetchFn: typeof fetch,
   nowMs: number,
+  budget: RequestBudget,
+  v8ReserveMs: number,
 ): Promise<{ quotes?: NormalizedWorkerQuote[]; error?: string; authRejected?: boolean }> {
   let lastError: string | undefined;
-  for (const host of YAHOO_HOSTS) {
+  for (let i = 0; i < YAHOO_HOSTS.length; i++) {
+    const host = YAHOO_HOSTS[i]!;
+    const hostsLeft = YAHOO_HOSTS.length - i;
+    const availForV7 = budget.remaining() - v8ReserveMs;
+    if (availForV7 < 150) break;
+    const hostTimeout = Math.min(YAHOO_V7_HOST_TIMEOUT_MS, Math.floor(availForV7 / hostsLeft));
     const url = `https://${host}/v7/finance/quote?symbols=${encodeURIComponent(unique.join(','))}&fields=${encodeURIComponent(QUOTE_FIELDS)}&crumb=${encodeURIComponent(auth.crumb)}`;
     try {
-      const res = await fetchWithTimeout(
-        fetchFn,
-        url,
-        {
+      const outcome = await withTimeout(hostTimeout, async (signal) => {
+        const res = await fetchFn(url, {
           headers: {
             ...YAHOO_JSON_HEADERS,
             Cookie: auth.cookie,
           },
-        },
-        YAHOO_DATA_TIMEOUT_MS,
-      );
-      if (res.ok) {
-        const parsed = await parseJsonBody<{
-          quoteResponse?: { result?: Record<string, unknown>[] };
-        }>(res, 'Yahoo v7 quote endpoint');
-        if (parsed.ok) {
-          const results = parsed.data.quoteResponse?.result ?? [];
-          const normalized = results
-            .map((item) => normalizeYahooQuoteRecord(item, nowMs))
-            .filter((item): item is NormalizedWorkerQuote => item !== null);
-          if (normalized.length > 0) return { quotes: normalized };
-          return { error: 'Yahoo v7 quote endpoint returned no results' };
+          signal,
+        });
+        if (res.ok) {
+          const parsed = await parseJsonBody<{
+            quoteResponse?: { result?: Record<string, unknown>[] };
+          }>(res, 'Yahoo v7 quote endpoint', signal);
+          if (parsed.ok) {
+            const results = parsed.data.quoteResponse?.result ?? [];
+            const normalized = results
+              .map((item) => normalizeYahooQuoteRecord(item, nowMs))
+              .filter((item): item is NormalizedWorkerQuote => item !== null);
+            if (normalized.length > 0) return { kind: 'ok' as const, quotes: normalized };
+            return { kind: 'empty' as const, error: 'Yahoo v7 quote endpoint returned no results' };
+          }
+          return { kind: 'retry' as const, error: parsed.error };
         }
-        lastError = parsed.error;
-        continue;
-      }
-      lastError = `Yahoo v7 quote endpoint returned HTTP ${res.status}`;
-      if (res.status === 401 || res.status === 403) {
+        if (res.status === 401 || res.status === 403) {
+          return { kind: 'auth' as const, error: `Yahoo v7 quote endpoint returned HTTP ${res.status}` };
+        }
+        return { kind: 'retry' as const, error: `Yahoo v7 quote endpoint returned HTTP ${res.status}` };
+      });
+      if (outcome.kind === 'ok') return { quotes: outcome.quotes };
+      if (outcome.kind === 'empty') return { error: outcome.error };
+      if (outcome.kind === 'auth') {
         resetCrumbCache();
-        return { error: lastError, authRejected: true };
+        return { error: outcome.error, authRejected: true };
       }
+      lastError = outcome.error;
     } catch (err) {
       lastError = err instanceof Error ? err.message : 'Yahoo v7 request failed';
     }
@@ -723,20 +821,23 @@ export async function fetchYahooQuotes(
   symbols: readonly string[],
   fetchFn: typeof fetch = fetch,
   nowMs = Date.now(),
-  options: { enrichFundamentals?: boolean } = {},
+  options: { enrichFundamentals?: boolean; budgetMs?: number } = {},
 ): Promise<YahooQuotesOutcome> {
-  const { enrichFundamentals = true } = options;
+  const { enrichFundamentals = true, budgetMs = WORKER_REQUEST_BUDGET_MS } = options;
   const unique = [...new Set(symbols.map((s) => s.trim().toUpperCase()).filter(Boolean))].slice(0, 40);
   if (unique.length === 0) return { quotes: [] };
 
+  const budget = new RequestBudget(budgetMs);
+  const v8ReserveMs = Math.min(V8_FALLBACK_RESERVE_MS, Math.floor(budgetMs * 0.45));
+
   let lastError: string | undefined;
-  let auth = await getYahooAuth(fetchFn, nowMs);
+  let auth = await getYahooAuth(fetchFn, nowMs, budget, v8ReserveMs);
   if (auth) {
-    let v7 = await fetchYahooV7Batch(unique, auth, fetchFn, nowMs);
-    if (v7.authRejected && auth.cached) {
-      auth = await getYahooAuth(fetchFn, nowMs);
+    let v7 = await fetchYahooV7Batch(unique, auth, fetchFn, nowMs, budget, v8ReserveMs);
+    if (v7.authRejected && auth.cached && budget.remaining() - v8ReserveMs >= 400) {
+      auth = await getYahooAuth(fetchFn, nowMs, budget, v8ReserveMs);
       if (auth) {
-        v7 = await fetchYahooV7Batch(unique, auth, fetchFn, nowMs);
+        v7 = await fetchYahooV7Batch(unique, auth, fetchFn, nowMs, budget, v8ReserveMs);
       }
     }
     if (v7.quotes && v7.quotes.length > 0) {
@@ -745,10 +846,14 @@ export async function fetchYahooQuotes(
     lastError = v7.error;
   }
 
+  const v8Timeout = budget.cap(YAHOO_DATA_TIMEOUT_MS);
+  const cnbcTimeout =
+    enrichFundamentals && budget.remaining() >= 1_200 ? budget.cap(CNBC_ENRICH_TIMEOUT_MS, 300) : 0;
+
   const [settled, cnbcExtras] = await Promise.all([
-    Promise.all(unique.map((sym) => fetchQuoteFromChartFallback(sym, fetchFn, nowMs))),
-    enrichFundamentals
-      ? fetchCnbcFundamentals(unique, fetchFn)
+    Promise.all(unique.map((sym) => fetchQuoteFromChartFallback(sym, fetchFn, nowMs, v8Timeout))),
+    cnbcTimeout >= 200
+      ? fetchCnbcFundamentals(unique, fetchFn, cnbcTimeout)
       : Promise.resolve({} as Record<string, FundamentalStats>),
   ]);
 
@@ -801,36 +906,14 @@ export async function fetchYahooChart(
   range: WorkerChartRange,
   fetchFn: typeof fetch = fetch,
   nowMs = Date.now(),
+  options: { budgetMs?: number } = {},
 ): Promise<YahooChartOutcome> {
   const sym = symbol.trim().toUpperCase();
   const cfg = YAHOO_RANGE_PARAMS[range] ?? YAHOO_RANGE_PARAMS['1D'];
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=${cfg.range}&interval=${cfg.interval}&includePrePost=${cfg.prePost}`;
+  const budget = new RequestBudget(options.budgetMs ?? WORKER_REQUEST_BUDGET_MS);
 
-  let res: Response;
-  try {
-    res = await fetchWithTimeout(fetchFn, url, { headers: YAHOO_JSON_HEADERS }, YAHOO_DATA_TIMEOUT_MS);
-  } catch (err) {
-    return { chart: null, upstreamError: err instanceof Error ? err.message : 'Upstream network error' };
-  }
-  if (res.status === 404) {
-    let detail: string | undefined;
-    try {
-      const errBody = (await res.json()) as { chart?: { error?: { description?: string } } };
-      detail = errBody.chart?.error?.description;
-    } catch {
-      // ignore non-JSON 404 body
-    }
-    return {
-      chart: null,
-      notFound: true,
-      upstreamError: detail ?? `Symbol ${sym} not found on Yahoo Finance`,
-    };
-  }
-  if (!res.ok) {
-    return { chart: null, upstreamError: `Yahoo Finance chart returned HTTP ${res.status}` };
-  }
-
-  const parsed = await parseJsonBody<{
+  type ChartBody = {
     chart?: {
       error?: { description?: string; code?: string };
       result?: Array<{
@@ -839,11 +922,45 @@ export async function fetchYahooChart(
         indicators?: { quote?: Array<{ close?: (number | null)[]; volume?: (number | null)[] }> };
       }>;
     };
-  }>(res, 'Yahoo Finance chart');
-  if (!parsed.ok) {
-    return { chart: null, upstreamError: parsed.error };
+  };
+
+  let fetched: { ok: true; body: ChartBody } | { ok: false; error: string; notFound?: boolean };
+
+  try {
+    fetched = await withTimeout(budget.cap(YAHOO_DATA_TIMEOUT_MS), async (signal) => {
+      const res = await fetchFn(url, { headers: YAHOO_JSON_HEADERS, signal });
+      if (res.status === 404) {
+        let detail: string | undefined;
+        try {
+          const errBody = (await raceWithAbort(res.json(), signal)) as {
+            chart?: { error?: { description?: string } };
+          };
+          detail = errBody.chart?.error?.description;
+        } catch (err) {
+          if (signal.aborted) throw err;
+        }
+        return {
+          ok: false as const,
+          notFound: true,
+          error: detail ?? `Symbol ${sym} not found on Yahoo Finance`,
+        };
+      }
+      if (!res.ok) {
+        return { ok: false as const, error: `Yahoo Finance chart returned HTTP ${res.status}` };
+      }
+      const parsed = await parseJsonBody<ChartBody>(res, 'Yahoo Finance chart', signal);
+      if (!parsed.ok) {
+        return { ok: false as const, error: parsed.error };
+      }
+      return { ok: true as const, body: parsed.data };
+    });
+  } catch (err) {
+    return { chart: null, upstreamError: err instanceof Error ? err.message : 'Upstream network error' };
   }
-  const body = parsed.data;
+  if (!fetched.ok) {
+    return { chart: null, notFound: fetched.notFound, upstreamError: fetched.error };
+  }
+  const body = fetched.body;
   if (body.chart?.error) {
     const code = (body.chart.error.code ?? '').toLowerCase();
     return {
@@ -903,17 +1020,24 @@ export async function fetchYahooChart(
     });
   }
 
-  // On 1D equity/ETF charts, stitch the latest Blue Ocean overnight quote if it is newer than the last bar.
-  if (range === '1D' && (assetClass === 'equity' || assetClass === 'etf')) {
-    try {
-      const outcome = await fetchYahooQuotes([sym], fetchFn, nowMs, { enrichFundamentals: false });
-      const quote = outcome.quotes[0];
-      const lastTs = points[points.length - 1]?.timestamp ?? 0;
-      if (quote?.overnightPrice && quote.overnightTime && quote.overnightTime > lastTs) {
-        points.push({ timestamp: quote.overnightTime, price: quote.overnightPrice });
+  // On 1D equity/ETF charts, stitch the latest Blue Ocean overnight quote if it is newer than the last bar
+  // and sufficient request budget remains.
+  if (range === '1D' && isEquityLike && budget.remaining() >= CHART_STITCH_MIN_BUDGET_MS) {
+    const stitchBudget = budget.cap(2_000, 250);
+    if (stitchBudget >= 400) {
+      try {
+        const outcome = await fetchYahooQuotes([sym], fetchFn, nowMs, {
+          enrichFundamentals: false,
+          budgetMs: stitchBudget,
+        });
+        const quote = outcome.quotes[0];
+        const lastTs = points[points.length - 1]?.timestamp ?? 0;
+        if (quote?.overnightPrice && quote.overnightTime && quote.overnightTime > lastTs) {
+          points.push({ timestamp: quote.overnightTime, price: quote.overnightPrice });
+        }
+      } catch {
+        // Optional enhancement; never fail chart if quote stitch fails or runs out of budget
       }
-    } catch {
-      // Optional enhancement; never fail chart if quote stitch fails
     }
   }
 
@@ -935,33 +1059,38 @@ export async function fetchYahooChart(
 export async function fetchYahooSearch(
   query: string,
   fetchFn: typeof fetch = fetch,
+  timeoutMs = YAHOO_DATA_TIMEOUT_MS,
 ): Promise<YahooSearchOutcome> {
   const q = query.trim();
   if (!q) return { results: [] };
   const url = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(q)}&quotesCount=10&newsCount=0`;
-  let res: Response;
+  let fetched: { ok: true; body: { quotes?: Array<Record<string, unknown>> } } | { ok: false; error: string };
   try {
-    res = await fetchWithTimeout(fetchFn, url, { headers: YAHOO_JSON_HEADERS }, YAHOO_DATA_TIMEOUT_MS);
+    fetched = await withTimeout(timeoutMs, async (signal) => {
+      const res = await fetchFn(url, { headers: YAHOO_JSON_HEADERS, signal });
+      if (!res.ok) {
+        return { ok: false as const, error: `Yahoo Finance search returned HTTP ${res.status}` };
+      }
+      const parsed = await parseJsonBody<{ quotes?: Array<Record<string, unknown>> }>(
+        res,
+        'Yahoo Finance search',
+        signal,
+      );
+      if (!parsed.ok) {
+        return { ok: false as const, error: parsed.error };
+      }
+      return { ok: true as const, body: parsed.data };
+    });
   } catch (err) {
     return {
       results: [],
       upstreamError: err instanceof Error ? err.message : 'Upstream network error',
     };
   }
-  if (!res.ok) {
-    return {
-      results: [],
-      upstreamError: `Yahoo Finance search returned HTTP ${res.status}`,
-    };
+  if (!fetched.ok) {
+    return { results: [], upstreamError: fetched.error };
   }
-
-  const parsed = await parseJsonBody<{
-    quotes?: Array<Record<string, unknown>>;
-  }>(res, 'Yahoo Finance search');
-  if (!parsed.ok) {
-    return { results: [], upstreamError: parsed.error };
-  }
-  const body = parsed.data;
+  const body = fetched.body;
   const items = body.quotes ?? [];
   const allowedTypes = new Set(['EQUITY', 'ETF', 'CRYPTOCURRENCY', 'INDEX', 'CURRENCY', 'FUTURE']);
 

@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { handleWorkerRequest } from '../../worker/src/index';
-import { normalizeYahooQuoteRecord, resetCrumbCache } from '../../worker/src/yahoo';
+import {
+  fetchYahooChart,
+  fetchYahooQuotes,
+  normalizeYahooQuoteRecord,
+  resetCrumbCache,
+} from '../../worker/src/yahoo';
 
 function jsonRes(body: unknown, status = 200, headers?: Record<string, string>): Response {
   return new Response(JSON.stringify(body), {
@@ -631,5 +636,117 @@ describe('Cloudflare Worker proxy', () => {
     expect(brkb?.avgVolume).toBeCloseTo(6.58e6, -4);
     expect(brkb?.dividendYield).toBeUndefined();
     expect(brkb?.quarterlyDividend).toBeUndefined();
+  });
+
+  it('bounds stalled crumb bodies, two stalled v7 hosts before fast v8 fallback, and stalled 1D chart stitching within a shared deadline', async () => {
+    const hanging = (signal?: AbortSignal | null) =>
+      new Promise<Response>((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+      });
+
+    // 1. Two stalled v7 hosts fall back to fast v8 within the shared request budget
+    const v7StallFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.startsWith('https://fc.yahoo.com')) {
+        return new Response('', { status: 404, headers: { 'set-cookie': 'A3=abc123; Path=/;' } });
+      }
+      if (url.includes('/v1/test/getcrumb')) {
+        return new Response('fast-crumb', { status: 200 });
+      }
+      if (url.includes('/v7/finance/quote')) {
+        return hanging(init?.signal);
+      }
+      if (url.includes('/v8/finance/chart/META')) {
+        return jsonRes({
+          chart: {
+            result: [
+              {
+                meta: {
+                  symbol: 'META',
+                  shortName: 'Meta Platforms Inc',
+                  exchangeName: 'NMS',
+                  currency: 'USD',
+                  instrumentType: 'EQUITY',
+                  regularMarketPrice: 715.25,
+                  regularMarketTime: Math.floor(Date.parse('2026-12-17T21:00:00Z') / 1000),
+                  chartPreviousClose: 703.8,
+                },
+                timestamp: [Math.floor(Date.parse('2026-12-17T21:00:00Z') / 1000)],
+                indicators: { quote: [{ close: [715.25] }] },
+              },
+            ],
+          },
+        });
+      }
+      return hanging(init?.signal);
+    };
+
+    const startQuotes = Date.now();
+    const quotesOut = await fetchYahooQuotes(['META'], v7StallFetch, Date.now(), {
+      enrichFundamentals: false,
+      budgetMs: 900,
+    });
+    const elapsedQuotes = Date.now() - startQuotes;
+    expect(quotesOut.quoteSource).toBe('v8');
+    expect(quotesOut.quotes[0]?.regularPrice).toBe(715.25);
+    expect(elapsedQuotes).toBeLessThan(1200);
+
+    // 2. Stalled crumb text body aborts cleanly and falls back to v8
+    resetCrumbCache();
+    const stalledCrumbBodyFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.startsWith('https://fc.yahoo.com')) {
+        return new Response('', { status: 404, headers: { 'set-cookie': 'A3=abc123; Path=/;' } });
+      }
+      if (url.includes('/v1/test/getcrumb')) {
+        return {
+          ok: true,
+          status: 200,
+          text: () => new Promise(() => {}),
+        } as unknown as Response;
+      }
+      return v7StallFetch(input, init);
+    };
+    const crumbOut = await fetchYahooQuotes(['META'], stalledCrumbBodyFetch, Date.now(), {
+      enrichFundamentals: false,
+      budgetMs: 800,
+    });
+    expect(crumbOut.quotes[0]?.regularPrice).toBe(715.25);
+
+    // 3. Usable 1D chart returns promptly even when optional overnight quote stitching stalls
+    resetCrumbCache();
+    const chartWithStalledStitch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.includes('/v8/finance/chart/META?range=1d&interval=5m&includePrePost=true')) {
+        // First call is primary chart; later calls from quote stitch hang
+        return jsonRes({
+          chart: {
+            result: [
+              {
+                meta: {
+                  symbol: 'META',
+                  currency: 'USD',
+                  instrumentType: 'EQUITY',
+                  chartPreviousClose: 700,
+                },
+                timestamp: [
+                  Math.floor(Date.parse('2026-12-17T20:55:00Z') / 1000),
+                  Math.floor(Date.parse('2026-12-17T21:00:00Z') / 1000),
+                ],
+                indicators: { quote: [{ close: [711.9, 712.46] }] },
+              },
+            ],
+          },
+        });
+      }
+      return hanging(init?.signal);
+    };
+    const startChart = Date.now();
+    const chartOut = await fetchYahooChart('META', '1D', chartWithStalledStitch, Date.now(), {
+      budgetMs: 900,
+    });
+    const elapsedChart = Date.now() - startChart;
+    expect(chartOut.chart?.points.length).toBe(2);
+    expect(elapsedChart).toBeLessThan(1200);
   });
 });
