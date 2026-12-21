@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { getCatalogByAssetClass, getRelatedSymbols, lookupCatalogItem } from '@/domain/catalog';
-import { formatPercent, formatPrice } from '@/domain/format';
+import { formatCompactPriceParts, formatPercent, formatSignedChange } from '@/domain/format';
 import type { AssetClass, Quote, TradableInfo, WatchlistItem } from '@/domain/types';
 
 export type DiscoverFilter = 'related' | AssetClass;
@@ -73,6 +73,74 @@ export function WatchlistPanel({
     return null;
   };
 
+  const renderRowMain = (item: TradableInfo, quote: Quote | undefined, hideQuote = false) => {
+    const isUp = (quote?.liveChange ?? 0) >= 0;
+    const priceParts = quote
+      ? formatCompactPriceParts(quote.livePrice, item.assetClass, quote.currency)
+      : undefined;
+    const changeText = quote ? formatPercent(quote.liveChangePercent, { signed: true }) : undefined;
+    const isFlat = changeText === '0.00%';
+    const quoteTooltip =
+      quote && priceParts && changeText
+        ? `${priceParts.amount} ${quote.currency} (${formatSignedChange(quote.liveChange, item.assetClass, quote.livePrice)} / ${changeText})`
+        : undefined;
+
+    return (
+      <button type="button" className="ticker-row__main" onClick={() => onSelectSymbol(item.symbol)}>
+        <div className="ticker-row__info">
+          <div className="ticker-row__sym-line">
+            <span className="ticker-row__sym">{item.symbol}</span>
+            {renderSessionTag(quote)}
+          </div>
+          <span className="ticker-row__name">{item.name}</span>
+        </div>
+
+        {!hideQuote && (
+          <div className="ticker-row__quote" title={quoteTooltip}>
+            {quote && priceParts && changeText ? (
+              <>
+                <span className="ticker-row__price" data-testid="ticker-price">
+                  {priceParts.prefix && (
+                    <span className="ticker-row__currency-prefix">{priceParts.prefix}</span>
+                  )}
+                  {priceParts.amount}
+                  {priceParts.suffix && (
+                    <span className="ticker-row__currency-suffix">{priceParts.suffix}</span>
+                  )}
+                </span>
+                <span
+                  className={`ticker-row__change ${
+                    isFlat
+                      ? 'ticker-row__change--flat'
+                      : isUp
+                        ? 'ticker-row__change--up'
+                        : 'ticker-row__change--down'
+                  }`}
+                  data-testid="ticker-change"
+                >
+                  {changeText}
+                </span>
+              </>
+            ) : quotesLoading ? (
+              <>
+                <span className="ticker-row__loading" data-testid="ticker-loading">
+                  Loading…
+                </span>
+                <span className="ticker-row__change ticker-row__change--skeleton" aria-hidden="true">
+                  …
+                </span>
+              </>
+            ) : (
+              <span className="ticker-row__price ticker-row__price--unavailable" data-testid="ticker-price">
+                —
+              </span>
+            )}
+          </div>
+        )}
+      </button>
+    );
+  };
+
   return (
     <aside className="watchlist-card" aria-label="Watchlist and related tradables">
       <div className="watchlist-card__tabs" role="tablist">
@@ -124,53 +192,10 @@ export function WatchlistPanel({
               {watchlist.map((item, idx) => {
                 const quote = quotes[item.symbol];
                 const isSelected = item.symbol === selectedSymbol;
-                const isUp = (quote?.liveChange ?? 0) >= 0;
 
                 return (
                   <li key={item.symbol} className={`ticker-row ${isSelected ? 'ticker-row--selected' : ''}`}>
-                    <button
-                      type="button"
-                      className="ticker-row__main"
-                      onClick={() => onSelectSymbol(item.symbol)}
-                    >
-                      <div className="ticker-row__info">
-                        <div className="ticker-row__name-line">
-                          <span className="ticker-row__name">{item.name}</span>
-                          {renderSessionTag(quote)}
-                        </div>
-                        <div className="ticker-row__price-line">
-                          <span className="ticker-row__sym">{item.symbol}</span>
-                          <span className="dot-sep" aria-hidden="true">
-                            ·
-                          </span>
-                          {quote ? (
-                            <span className="ticker-row__price">
-                              {formatPrice(quote.livePrice, item.assetClass)} {quote.currency}
-                            </span>
-                          ) : quotesLoading ? (
-                            <span className="ticker-row__loading" data-testid="ticker-loading">
-                              Loading…
-                            </span>
-                          ) : (
-                            <span className="ticker-row__price ticker-row__price--unavailable">—</span>
-                          )}
-                        </div>
-                      </div>
-
-                      {!editMode &&
-                        (quote ? (
-                          <span
-                            className={`pct-pill pct-pill--sm ${isUp ? 'pct-pill--up' : 'pct-pill--down'}`}
-                          >
-                            <span aria-hidden="true">{isUp ? '↑' : '↓'}</span>
-                            {formatPercent(quote.liveChangePercent)}
-                          </span>
-                        ) : quotesLoading ? (
-                          <span className="pct-pill pct-pill--sm pct-pill--skeleton" aria-hidden="true">
-                            …
-                          </span>
-                        ) : null)}
-                    </button>
+                    {renderRowMain(item, quote, editMode)}
 
                     {editMode && (
                       <div className="ticker-row__edit-controls">
@@ -233,53 +258,13 @@ export function WatchlistPanel({
             {discoverList.map((item) => {
               const quote = quotes[item.symbol];
               const isFollowed = followedSet.has(item.symbol);
-              const isUp = (quote?.liveChange ?? 0) >= 0;
 
               return (
                 <li
                   key={item.symbol}
                   className={`ticker-row ${item.symbol === selectedSymbol ? 'ticker-row--selected' : ''}`}
                 >
-                  <button
-                    type="button"
-                    className="ticker-row__main"
-                    onClick={() => onSelectSymbol(item.symbol)}
-                  >
-                    <div className="ticker-row__info">
-                      <div className="ticker-row__name-line">
-                        <span className="ticker-row__name">{item.name}</span>
-                        {renderSessionTag(quote)}
-                      </div>
-                      <div className="ticker-row__price-line">
-                        <span className="ticker-row__sym">{item.symbol}</span>
-                        <span className="dot-sep" aria-hidden="true">
-                          ·
-                        </span>
-                        {quote ? (
-                          <span className="ticker-row__price">
-                            {formatPrice(quote.livePrice, item.assetClass)} {quote.currency}
-                          </span>
-                        ) : quotesLoading ? (
-                          <span className="ticker-row__loading" data-testid="ticker-loading">
-                            Loading…
-                          </span>
-                        ) : (
-                          <span className="ticker-row__price ticker-row__price--unavailable">—</span>
-                        )}
-                      </div>
-                    </div>
-
-                    {quote ? (
-                      <span className={`pct-pill pct-pill--sm ${isUp ? 'pct-pill--up' : 'pct-pill--down'}`}>
-                        <span aria-hidden="true">{isUp ? '↑' : '↓'}</span>
-                        {formatPercent(quote.liveChangePercent)}
-                      </span>
-                    ) : quotesLoading ? (
-                      <span className="pct-pill pct-pill--sm pct-pill--skeleton" aria-hidden="true">
-                        …
-                      </span>
-                    ) : null}
-                  </button>
+                  {renderRowMain(item, quote)}
 
                   <button
                     type="button"

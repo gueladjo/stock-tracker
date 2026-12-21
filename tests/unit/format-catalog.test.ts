@@ -8,6 +8,7 @@ import {
 } from '@/domain/catalog';
 import {
   formatCompactNumber,
+  formatCompactPriceParts,
   formatPercent,
   formatPrice,
   formatSignedChange,
@@ -21,6 +22,42 @@ describe('formatters and catalog', () => {
     expect(formatPrice(0.3715, 'crypto')).toBe('0.3715');
     expect(formatPrice(101640.5, 'crypto')).toBe('101,640.50');
     expect(formatPrice(undefined, 'equity')).toBe('—');
+
+    expect(formatCompactPriceParts(718.4, 'equity', 'USD')).toEqual({
+      prefix: '$',
+      amount: '718.40',
+      suffix: '',
+    });
+    expect(formatCompactPriceParts(3015.5, 'equity', 'INR')).toEqual({
+      prefix: '₹',
+      amount: '3,015.50',
+      suffix: '',
+    });
+    expect(formatCompactPriceParts(172.1, 'equity', 'CAD')).toEqual({
+      prefix: '',
+      amount: '172.10',
+      suffix: 'CAD',
+    });
+    expect(formatCompactPriceParts(2540, 'equity', 'GBp')).toEqual({
+      prefix: '',
+      amount: '2,540.00',
+      suffix: 'GBp',
+    });
+    expect(formatCompactPriceParts(1.0548, 'fx', 'USD')).toEqual({
+      prefix: '',
+      amount: '1.0548',
+      suffix: '',
+    });
+    expect(formatCompactPriceParts(6085.4, 'index', 'USD')).toEqual({
+      prefix: '',
+      amount: '6,085.40',
+      suffix: '',
+    });
+    expect(formatCompactPriceParts(undefined, 'equity', 'USD')).toEqual({
+      prefix: '',
+      amount: '—',
+      suffix: '',
+    });
   });
 
   it('formats signed changes matching reference price precision, percentages, and compact numbers', () => {
@@ -37,6 +74,8 @@ describe('formatters and catalog', () => {
 
     expect(formatPercent(1.234)).toBe('1.23%');
     expect(formatPercent(-0.456, { signed: true })).toBe('-0.46%');
+    expect(formatPercent(2.07, { signed: true })).toBe('+2.07%');
+    expect(formatPercent(-0.001, { signed: true })).toBe('0.00%');
     expect(formatCompactNumber(1.85e12)).toBe('1.85T');
     expect(formatCompactNumber(64.6e9)).toBe('64.60B');
     expect(formatCompactNumber(16_420_000)).toBe('16.42M');

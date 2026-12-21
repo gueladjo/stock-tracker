@@ -23,6 +23,44 @@ export function formatPrice(price: number | undefined, assetClass: AssetClass = 
   });
 }
 
+const COMPACT_CURRENCY_SYMBOLS: Record<string, string> = {
+  USD: '$',
+  EUR: '€',
+  GBP: '£',
+  JPY: '¥',
+  CNY: '¥',
+  INR: '₹',
+  KRW: '₩',
+};
+
+export interface CompactPriceParts {
+  prefix: string;
+  amount: string;
+  suffix: string;
+}
+
+/**
+ * Split a quote price into a compact currency prefix/suffix and formatted tabular amount
+ * for dense list rows (e.g., `$718.40`, `₹3,015.50`, `172.10 CAD`, `1.0548` for FX, `6,085.40` for indices).
+ */
+export function formatCompactPriceParts(
+  price: number | undefined,
+  assetClass: AssetClass = 'equity',
+  currency?: string,
+): CompactPriceParts {
+  const amount = formatPrice(price, assetClass);
+  if (amount === '—' || assetClass === 'index' || assetClass === 'fx' || !currency) {
+    return { prefix: '', amount, suffix: '' };
+  }
+  const trimmed = currency.trim();
+  if (!trimmed) return { prefix: '', amount, suffix: '' };
+  const sym = COMPACT_CURRENCY_SYMBOLS[trimmed];
+  if (sym) {
+    return { prefix: sym, amount, suffix: '' };
+  }
+  return { prefix: '', amount, suffix: trimmed };
+}
+
 export function formatSignedChange(
   change: number | undefined,
   assetClass: AssetClass = 'equity',
@@ -47,6 +85,7 @@ export function formatPercent(percent: number | undefined, options: { signed?: b
   if (percent === undefined || !Number.isFinite(percent)) return '—';
   const abs = Math.abs(percent).toFixed(2);
   if (options.signed) {
+    if (Number(abs) === 0) return `${abs}%`;
     if (percent > 0) return `+${abs}%`;
     if (percent < 0) return `-${abs}%`;
   }

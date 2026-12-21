@@ -68,6 +68,9 @@ test.describe('StockTracker 24h production build', () => {
     }
     const followingList = page.getByTestId('following-list');
     await expect(followingList).toContainText('Tesla Inc');
+    const metaRow = followingList.locator('li', { hasText: 'Meta Platforms Inc' });
+    await expect(metaRow.getByTestId('ticker-price')).toHaveText('$718.40');
+    await expect(metaRow.getByTestId('ticker-change')).toHaveText('+2.07%');
 
     // 5. Switch to crypto (BTC-USD) via Following list
     await followingList.getByText('Bitcoin USD').click();
@@ -628,8 +631,8 @@ test.describe('StockTracker 24h production build', () => {
     await page.getByRole('button', { name: 'Crypto', exact: true }).click();
     const relatedList = page.getByTestId('related-list');
     await expect(relatedList.getByTestId('ticker-loading').first()).toBeVisible();
-    await expect(relatedList).toContainText('0.7864 USD');
-    await expect(relatedList).toContainText('0.3715 USD');
+    await expect(relatedList).toContainText('$0.7864');
+    await expect(relatedList).toContainText('$0.3715');
 
     // 4. Open XRP-USD -> 4-decimal delta (-0.0056), consistent 24h ref baseline (0.7920), and Day open (UTC) (0.7936)
     await relatedList.getByText('XRP USD').click();

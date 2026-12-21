@@ -7,7 +7,7 @@ StockTracker 24h adapts the clean, high-contrast visual structure of Google Fina
 
 - **Desktop (`>= 960px`)**: Centered two-column workspace (`max-width: 1180px`):
   - **Left column (`minmax(0, 1fr)`)**: `HeroQuote`, `PriceChart`, and `StatsGrid`.
-  - **Right column (`340px`)**: `WatchlistPanel` card (`Following` and `Related` tabs).
+  - **Right column (`356px`)**: `WatchlistPanel` card (`Following` and `Related` tabs).
 - **Mobile PWA (`< 960px`)**: Single-column layout with a fixed bottom navigation bar (`Market`,
   `Following`, `Related`, `Settings`) respecting `env(safe-area-inset-top)` and
   `env(safe-area-inset-bottom)`.
@@ -71,9 +71,13 @@ StockTracker 24h adapts the clean, high-contrast visual structure of Google Fina
 
 ### Watchlist & Related card (`WatchlistPanel.tsx`)
 
-- **`Following` tab**: Displays every followed symbol with live 24h price, compact session badge
-  (`OVN`, `PRE`, `AH`, `24/7`), and percentage pill. `Edit` mode exposes move-up (`↑`), move-down
-  (`↓`), and remove (`×`) controls.
+- **Price-first row layout (shared across `Following` and `Related`)**: Left column shows bold ticker
+  symbol paired with a compact session badge (`OVN`, `PRE`, `AH`, `24/7`) above the truncated company
+  name; right column stacks the prominent high-contrast tabular 24h price (compact currency prefix for
+  major currencies, code suffix for non-symbol currencies, bare numerals for indices/FX) directly above
+  a compact uniform-width signed percentage pill (`+2.07%` / `-0.90%`).
+- **`Following` tab**: Displays every followed symbol with live 24h pricing. `Edit` mode hides the
+  right-hand quote column and exposes move-up (`↑`), move-down (`↓`), and remove (`×`) controls.
 - **`Related` tab**: Lists curated peer symbols for the active asset (e.g., `META` → `AMZN`, `MSFT`,
   `NVDA`, `AAPL`, `GOOGL`, `TSLA`) plus category filter chips (`Related`, `US 23/5`, `ETFs`, `Crypto`,
   `Commodities`, `FX`, `Indices`) and one-click `+` / `✓` follow buttons. Switching to any category
