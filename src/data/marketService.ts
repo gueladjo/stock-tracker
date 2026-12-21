@@ -469,8 +469,16 @@ export async function searchAssets(
           extras.push(item);
         }
       }
+      const merged = [...localVerified, ...extras];
+      if (trimmed) {
+        const exactIdx = merged.findIndex((item) => item.symbol === trimmed);
+        if (exactIdx > 0) {
+          const [exactItem] = merged.splice(exactIdx, 1);
+          if (exactItem) merged.unshift(exactItem);
+        }
+      }
       // Remote search succeeded: return only verified catalog & Yahoo matches (no synthetic ticker fabrication).
-      return { results: [...localVerified, ...extras].slice(0, 12) };
+      return { results: merged.slice(0, 12) };
     } catch (err) {
       if (signal?.aborted) {
         return { results: localVerified };

@@ -68,16 +68,23 @@ function SettingsModalDialog({
   const healthAbortRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
   const mutationGenRef = useRef(0);
+  const onCloseRef = useRef(onClose);
   const currentOrigin =
     typeof window !== 'undefined' && window.location?.origin
       ? window.location.origin
       : 'https://<user>.github.io';
 
   useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       mutationGenRef.current += 1;
+      healthAbortRef.current?.abort();
+      healthAbortRef.current = null;
     };
   }, []);
 
@@ -89,7 +96,7 @@ function SettingsModalDialog({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (e.key === 'Tab' && dialogRef.current) {
@@ -117,10 +124,9 @@ function SettingsModalDialog({
     window.addEventListener('keydown', onKeyDown);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
-      healthAbortRef.current?.abort();
       previouslyFocused?.focus();
     };
-  }, [onClose]);
+  }, []);
 
   const handleSaveWorker = () => {
     const cleaned = sanitizeWorkerUrl(workerDraft);
@@ -196,8 +202,11 @@ function SettingsModalDialog({
         });
       }
     } finally {
-      if (!controller.signal.aborted) {
-        setTesting(false);
+      if (healthAbortRef.current === controller) {
+        healthAbortRef.current = null;
+        if (mountedRef.current) {
+          setTesting(false);
+        }
       }
     }
   };

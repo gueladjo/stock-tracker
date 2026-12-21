@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { HashRouter, Navigate, Route, Routes, useNavigate, useParams } from 'react-router-dom';
 import {
   fallbackTradableInfo,
@@ -136,6 +136,10 @@ function TrackerWorkspace() {
 
   const handleResetAll = (): MutateActionResult => syncRouteAfterMutate(store.resetAll());
 
+  const handleCloseSettings = useCallback(() => {
+    setSettingsOpen(false);
+  }, []);
+
   const toggleLightDark = () => {
     const current = resolveTheme(settings.theme);
     store.updateSettings({ theme: current === 'dark' ? 'light' : 'dark' });
@@ -192,6 +196,7 @@ function TrackerWorkspace() {
           <SearchBar
             settings={settings}
             followedSymbols={followedSet}
+            activeSymbol={selectedSymbol}
             inputRef={searchInputRef}
             onSelect={handleSearchSelect}
             onToggleFollow={store.toggleFollow}
@@ -414,7 +419,7 @@ function TrackerWorkspace() {
         open={settingsOpen}
         state={state}
         hasRollback={store.hasRollback}
-        onClose={() => setSettingsOpen(false)}
+        onClose={handleCloseSettings}
         onUpdateSettings={store.updateSettings}
         onImportBackup={handleImportBackup}
         onRestoreRollback={handleRestoreRollback}

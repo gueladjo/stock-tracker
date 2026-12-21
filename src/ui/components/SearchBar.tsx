@@ -7,12 +7,20 @@ import type { AppSettings, TradableInfo } from '@/domain/types';
 interface SearchBarProps {
   settings: AppSettings;
   followedSymbols: ReadonlySet<string>;
+  activeSymbol?: string;
   inputRef?: React.RefObject<HTMLInputElement | null>;
   onSelect: (info: TradableInfo) => void;
   onToggleFollow: (info: TradableInfo) => void;
 }
 
-export function SearchBar({ settings, followedSymbols, inputRef, onSelect, onToggleFollow }: SearchBarProps) {
+export function SearchBar({
+  settings,
+  followedSymbols,
+  activeSymbol,
+  inputRef,
+  onSelect,
+  onToggleFollow,
+}: SearchBarProps) {
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(false);
   const [remoteState, setRemoteState] = useState<{
@@ -21,9 +29,11 @@ export function SearchBar({ settings, followedSymbols, inputRef, onSelect, onTog
     error?: string;
   } | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
+  const [hasKeyboardSelection, setHasKeyboardSelection] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const internalInputRef = useRef<HTMLInputElement | null>(null);
   const enterAbortRef = useRef<AbortController | null>(null);
+  const prevActiveSymbolRef = useRef(activeSymbol);
   const actualInputRef = inputRef ?? internalInputRef;
 
   const isWorkerSearch = settings.dataMode === 'worker' && Boolean(settings.workerUrl);
@@ -47,7 +57,16 @@ export function SearchBar({ settings, followedSymbols, inputRef, onSelect, onTog
     setRemoteState(null);
     setOpen(false);
     setActiveIndex(0);
+    setHasKeyboardSelection(false);
   }, [providerKey]);
+
+  // Cancel any in-flight Enter submission if the user navigates to another symbol externally.
+  useEffect(() => {
+    if (prevActiveSymbolRef.current === activeSymbol) return;
+    prevActiveSymbolRef.current = activeSymbol;
+    enterAbortRef.current?.abort();
+    enterAbortRef.current = null;
+  }, [activeSymbol]);
 
   // Compute local catalog matches synchronously so pressing Enter right after pasting/typing always
   // resolves against the current query. In Worker mode, skip synthetic custom-ticker fallback while
@@ -126,10 +145,12 @@ export function SearchBar({ settings, followedSymbols, inputRef, onSelect, onTog
 
   const choose = (item: TradableInfo) => {
     enterAbortRef.current?.abort();
+    enterAbortRef.current = null;
     onSelect(item);
     setQuery('');
     setOpen(false);
     setActiveIndex(0);
+    setHasKeyboardSelection(false);
     actualInputRef.current?.blur();
   };
 
@@ -143,20 +164,26 @@ export function SearchBar({ settings, followedSymbols, inputRef, onSelect, onTog
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       if (results.length > 0) {
+        setHasKeyboardSelection(true);
         setActiveIndex((i) => Math.min(results.length - 1, i + 1));
       }
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       if (results.length > 0) {
+        setHasKeyboardSelection(true);
         setActiveIndex((i) => Math.max(0, i - 1));
       }
     } else if (e.key === 'Enter') {
       const normalized = normalizeSymbol(query);
       const exact = normalized ? results.find((r) => r.symbol === normalized) : undefined;
-      const target = boundedIndex === 0 && exact ? exact : (results[boundedIndex] ?? exact ?? results[0]);
-      if (target) {
+      if (hasKeyboardSelection && results[boundedIndex]) {
         e.preventDefault();
-        choose(target);
+        choose(results[boundedIndex]!);
+        return;
+      }
+      if (exact) {
+        e.preventDefault();
+        choose(exact);
         return;
       }
       if (isSearchingRemote && trimmedQuery) {
@@ -165,7 +192,8 @@ export function SearchBar({ settings, followedSymbols, inputRef, onSelect, onTog
         const controller = new AbortController();
         enterAbortRef.current = controller;
         const submittedQuery = query;
-        void searchAssets(submittedQuery, settings, fetch, controller.signal).then((res) => {
+        const activeSettings = settingsRef.current;
+        void searchAssets(submittedQuery, activeSettings, fetch, controller.signal).then((res) => {
           if (controller.signal.aborted) return;
           const remoteExact = normalized ? res.results.find((r) => r.symbol === normalized) : undefined;
           const resolved = remoteExact ?? res.results[0];
@@ -176,9 +204,17 @@ export function SearchBar({ settings, followedSymbols, inputRef, onSelect, onTog
             setOpen(true);
           }
         });
+        return;
+      }
+      const target = results[boundedIndex] ?? results[0];
+      if (target) {
+        e.preventDefault();
+        choose(target);
       }
     } else if (e.key === 'Escape') {
       enterAbortRef.current?.abort();
+      enterAbortRef.current = null;
+      setHasKeyboardSelection(false);
       setOpen(false);
       actualInputRef.current?.blur();
     }
@@ -205,8 +241,10 @@ export function SearchBar({ settings, followedSymbols, inputRef, onSelect, onTog
           onFocus={() => setOpen(true)}
           onChange={(e) => {
             enterAbortRef.current?.abort();
+            enterAbortRef.current = null;
             setQuery(e.target.value);
             setActiveIndex(0);
+            setHasKeyboardSelection(false);
             setOpen(true);
           }}
           onKeyDown={handleKeyDown}

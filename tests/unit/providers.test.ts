@@ -270,6 +270,23 @@ describe('market data providers and orchestrator', () => {
     expect(liveApple.results.map((r) => r.symbol)).toEqual(['AAPL', 'APLE']);
     expect(liveApple.results.some((r) => r.symbol === 'APPLE')).toBe(false);
 
+    // Exact remote ticker match (e.g. "F") is promoted ahead of local substring matches like BZ=F
+    const fordSearchFetch: typeof fetch = async () =>
+      mockJsonResponse({
+        results: [
+          {
+            symbol: 'F',
+            name: 'Ford Motor Company',
+            exchange: 'NYQ',
+            assetClass: 'equity',
+            currency: 'USD',
+            supports24h: true,
+          },
+        ],
+      });
+    const liveFord = await searchAssets('F', workerSettings, fordSearchFetch);
+    expect(liveFord.results[0]?.symbol).toBe('F');
+
     // Unmatched multiword query returns empty results cleanly
     const emptySearchFetch: typeof fetch = async () => mockJsonResponse({ results: [] });
     const unmatched = await searchAssets('nonexistent company', workerSettings, emptySearchFetch);
