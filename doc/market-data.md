@@ -97,18 +97,25 @@ Massive/Polygon, and Twelve Data REST endpoints) blocks direct browser requests 
 
 ### Upstream Yahoo Finance handling and error diagnostics (`worker/src/yahoo.ts`, `src/data/providers/worker.ts`)
 
-1. **Quotes**: Acquires a Yahoo cookie + crumb (cached in worker isolate memory for 30 minutes) and
-   queries `query2.finance.yahoo.com/v7/finance/quote` requesting `overnightMarketPrice`,
-   `overnightMarketChange`, `overnightMarketChangePercent`, `overnightMarketTime`, `preMarket*`,
-   `postMarket*`, `regularMarket*`, and key quote stats. If `v7` auth fails or is throttled, it falls
-   back automatically to `query1.finance.yahoo.com/v8/finance/chart/{symbol}?range=1d&interval=5m&includePrePost=true`,
-   classifying any newer extended tick by US Eastern Time (`pre`, `post`, or `overnight`) rather than
-   hardcoding after-hours. On weekends / closed windows, `resolveQuote()` sets `activeSession: 'closed'`
-   while preserving the last trade's price and session label. When Yahoo reports HTTP `404` / `Not Found`
-   for unknown symbols, `/api/quotes` returns `200 { quotes: [] }` and `/api/chart` returns HTTP `404`
-   (`code: 'NOT_FOUND'`); upstream network failures, non-JSON responses, outages, or rate limits return
-   HTTP `502` (`code: 'UPSTREAM_ERROR'`). The browser client chunks `/api/quotes` requests into batches
-   of at most 40 symbols so larger watchlists never truncate silently.
+1. **Quotes**: Acquires a Yahoo cookie + crumb (cached in worker isolate memory for 30 minutes, with
+   `query2`/`query1` failover and browser `Accept`/`Accept-Language` headers) and queries
+   `v7/finance/quote` requesting `overnightMarketPrice`, `overnightMarketChange`,
+   `overnightMarketChangePercent`, `overnightMarketTime`, `preMarket*`, `postMarket*`,
+   `regularMarket*`, and key quote stats (`marketCap`, ETF `netAssets`, `trailingPE`,
+   `averageDailyVolume3Month`/`averageDailyVolume10Day`, `dividendYield`/`trailingAnnualDividendYield`,
+   and `lastDividendValue`/`dividendRate`/`trailingAnnualDividendRate` for quarterly dividends). If
+   `v7` auth fails or is throttled, it falls back automatically to
+   `query1.finance.yahoo.com/v8/finance/chart/{symbol}?range=1d&interval=5m&includePrePost=true`,
+   deriving `open` from the first regular-session chart bar, classifying any newer extended tick by
+   US Eastern Time (`pre`, `post`, or `overnight`), and enriching missing US equity/ETF fundamental
+   stats (`open`, `marketCap`, `peRatio`, `avgVolume`, `dividendYield`, `quarterlyDividend`) in
+   parallel via CNBC's public batch quote service. On weekends / closed windows, `resolveQuote()` sets
+   `activeSession: 'closed'` while preserving the last trade's price and session label. When Yahoo
+   reports HTTP `404` / `Not Found` for unknown symbols, `/api/quotes` returns `200 { quotes: [] }`
+   and `/api/chart` returns HTTP `404` (`code: 'NOT_FOUND'`); upstream network failures, non-JSON
+   responses, outages, or rate limits return HTTP `502` (`code: 'UPSTREAM_ERROR'`). The browser client
+   chunks `/api/quotes` requests into batches of at most 40 symbols so larger watchlists never
+   truncate silently.
 2. **Charts**: Queries `v8/finance/chart/{symbol}` with `includePrePost=true` on `1D`/`5D`. On `1D`
    equity/ETF charts, if the quote endpoint reports a newer `overnightPrice` timestamp than the last
    chart bar, that overnight tick is appended to the series, and `computeSessionBands()` / `PriceChart`

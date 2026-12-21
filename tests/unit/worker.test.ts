@@ -386,4 +386,250 @@ describe('Cloudflare Worker proxy', () => {
     });
     expect(highYieldEtf?.dividendYield).toBeCloseTo(35, 4);
   });
+
+  it('normalizes Yahoo v7 ETF netAssets, 10-day avg volume fallback, and annual dividend rates into quarterlyDividend', () => {
+    const spy = normalizeYahooQuoteRecord({
+      symbol: 'SPY',
+      quoteType: 'ETF',
+      regularMarketPrice: 731.34,
+      netAssets: 783_604_780_000,
+      averageDailyVolume10Day: 62_188_610,
+      trailingPE: 22.15,
+      dividendYield: 1.03,
+      trailingAnnualDividendRate: 5.662,
+    });
+    expect(spy?.marketCap).toBe(783_604_780_000);
+    expect(spy?.avgVolume).toBe(62_188_610);
+    expect(spy?.peRatio).toBe(22.15);
+    expect(spy?.quarterlyDividend).toBeCloseTo(1.4155, 4);
+
+    const meta = normalizeYahooQuoteRecord({
+      symbol: 'META',
+      quoteType: 'EQUITY',
+      regularMarketPrice: 728.01,
+      dividendRate: 2.1,
+      trailingAnnualDividendRate: 2.0,
+    });
+    expect(meta?.quarterlyDividend).toBeCloseTo(0.525, 4);
+
+    // Zero dividend / zero volume (e.g., NFLX or FX) stays undefined rather than emitting misleading zeros
+    const nflx = normalizeYahooQuoteRecord({
+      symbol: 'NFLX',
+      quoteType: 'EQUITY',
+      regularMarketPrice: 62.62,
+      dividendYield: 0,
+      trailingAnnualDividendYield: 0,
+      trailingAnnualDividendRate: 0,
+    });
+    expect(nflx?.dividendYield).toBeUndefined();
+    expect(nflx?.quarterlyDividend).toBeUndefined();
+
+    const fx = normalizeYahooQuoteRecord({
+      symbol: 'EURUSD=X',
+      quoteType: 'CURRENCY',
+      regularMarketPrice: 1.07,
+      regularMarketVolume: 0,
+      averageDailyVolume3Month: 0,
+    });
+    expect(fx?.volume).toBeUndefined();
+    expect(fx?.avgVolume).toBeUndefined();
+  });
+
+  it('fails over between query2 and query1 for Yahoo crumb/v7 and reports quoteSource on /api/health?probe=1', async () => {
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.startsWith('https://fc.yahoo.com')) {
+        return new Response('', { status: 404, headers: { 'set-cookie': 'A3=abc123; Path=/;' } });
+      }
+      if (url.includes('query2.finance.yahoo.com/v1/test/getcrumb')) {
+        return new Response('Too Many Requests', { status: 429 });
+      }
+      if (url.includes('query1.finance.yahoo.com/v1/test/getcrumb')) {
+        return new Response('crumb-from-q1', { status: 200 });
+      }
+      if (url.includes('query2.finance.yahoo.com/v7/finance/quote')) {
+        return new Response('Too Many Requests', { status: 429 });
+      }
+      if (url.includes('query1.finance.yahoo.com/v7/finance/quote')) {
+        return jsonRes({
+          quoteResponse: {
+            result: [
+              {
+                symbol: 'AAPL',
+                longName: 'Apple Inc.',
+                exchange: 'NMS',
+                currency: 'USD',
+                quoteType: 'EQUITY',
+                regularMarketPrice: 340.54,
+                regularMarketOpen: 336.21,
+                regularMarketPreviousClose: 337.76,
+                marketCap: 4.94e12,
+                trailingPE: 36.85,
+                dividendRate: 1.08,
+              },
+            ],
+          },
+        });
+      }
+      return jsonRes({}, 404);
+    };
+
+    const probeRes = await handleWorkerRequest(
+      new Request('https://worker.test/api/health?probe=1'),
+      { ALLOWED_ORIGINS: '*' },
+      mockFetch,
+    );
+    expect(probeRes.status).toBe(200);
+    const probeBody = (await probeRes.json()) as {
+      upstreamOk: boolean;
+      upstreamSample?: {
+        symbol: string;
+        regularPrice: number;
+        marketCap?: number;
+        peRatio?: number;
+        quoteSource?: string;
+      };
+    };
+    expect(probeBody.upstreamOk).toBe(true);
+    expect(probeBody.upstreamSample?.quoteSource).toBe('v7');
+    expect(probeBody.upstreamSample?.marketCap).toBe(4.94e12);
+    expect(probeBody.upstreamSample?.peRatio).toBe(36.85);
+  });
+
+  it('derives regular Open from v8 chart bars and enriches missing fundamentals via CNBC when Yahoo v7 fails', async () => {
+    const regStartSec = Math.floor(Date.parse('2026-12-21T14:30:00Z') / 1000);
+    const preBarSec = regStartSec - 1800;
+
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.startsWith('https://fc.yahoo.com')) {
+        return new Response('', { status: 500 });
+      }
+      if (url.includes('/v8/finance/chart/META')) {
+        return jsonRes({
+          chart: {
+            result: [
+              {
+                meta: {
+                  symbol: 'META',
+                  longName: 'Meta Platforms, Inc.',
+                  exchangeName: 'NMS',
+                  currency: 'USD',
+                  instrumentType: 'EQUITY',
+                  regularMarketPrice: 728.01,
+                  regularMarketTime: regStartSec + 600,
+                  chartPreviousClose: 712.46,
+                  regularMarketDayHigh: 733.57,
+                  regularMarketDayLow: 722.59,
+                  regularMarketVolume: 2_470_000,
+                  fiftyTwoWeekHigh: 779.82,
+                  fiftyTwoWeekLow: 520.26,
+                  currentTradingPeriod: {
+                    regular: { start: regStartSec, end: regStartSec + 23_400 },
+                  },
+                },
+                timestamp: [preBarSec, regStartSec, regStartSec + 300],
+                indicators: {
+                  quote: [
+                    {
+                      open: [724.1, 725.08, 727.5],
+                      close: [724.9, 727.5, 728.01],
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        });
+      }
+      if (url.includes('/v8/finance/chart/BRK-B')) {
+        return jsonRes({
+          chart: {
+            result: [
+              {
+                meta: {
+                  symbol: 'BRK-B',
+                  longName: 'Berkshire Hathaway Inc.',
+                  exchangeName: 'NYQ',
+                  currency: 'USD',
+                  instrumentType: 'EQUITY',
+                  regularMarketPrice: 575.5,
+                  regularMarketTime: regStartSec + 600,
+                  chartPreviousClose: 572.0,
+                },
+                timestamp: [regStartSec],
+                indicators: { quote: [{ close: [575.5] }] },
+              },
+            ],
+          },
+        });
+      }
+      if (url.startsWith('https://quote.cnbc.com/')) {
+        expect(url).toContain('META');
+        expect(url).toContain('BRK.B');
+        return jsonRes({
+          FormattedQuoteResult: {
+            FormattedQuote: [
+              {
+                symbol: 'META',
+                code: 0,
+                open: '725.00',
+                mktcapView: '1.896T',
+                pe: '28.68',
+                tendayavgvol: '16.06M',
+                dividend: '2.10',
+                dividendyield: '0.29%',
+                EventData: { div_amount: '0.525' },
+              },
+              {
+                symbol: 'BRK.B',
+                code: 0,
+                open: '575.04',
+                mktcapView: '1.244T',
+                pe: '16.10',
+                tendayavgvol: '6.58M',
+              },
+            ],
+          },
+        });
+      }
+      return jsonRes({}, 404);
+    };
+
+    const res = await handleWorkerRequest(
+      new Request('https://worker.test/api/quotes?symbols=META,BRK-B'),
+      { ALLOWED_ORIGINS: '*' },
+      mockFetch,
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      quotes: Array<{
+        symbol: string;
+        open?: number;
+        marketCap?: number;
+        peRatio?: number;
+        avgVolume?: number;
+        dividendYield?: number;
+        quarterlyDividend?: number;
+      }>;
+    };
+
+    const meta = body.quotes.find((q) => q.symbol === 'META');
+    // Uses regular-session bar open (725.08), NOT the pre-market bar (724.1) and NOT overwritten by CNBC (725.00)
+    expect(meta?.open).toBe(725.08);
+    expect(meta?.marketCap).toBeCloseTo(1.896e12, -8);
+    expect(meta?.peRatio).toBe(28.68);
+    expect(meta?.avgVolume).toBeCloseTo(16.06e6, -4);
+    expect(meta?.dividendYield).toBe(0.29);
+    expect(meta?.quarterlyDividend).toBe(0.525);
+
+    const brkb = body.quotes.find((q) => q.symbol === 'BRK-B');
+    // BRK-B had no open in v8 bars, so CNBC fills open + fundamentals via BRK.B mapping
+    expect(brkb?.open).toBe(575.04);
+    expect(brkb?.marketCap).toBeCloseTo(1.244e12, -8);
+    expect(brkb?.peRatio).toBe(16.1);
+    expect(brkb?.avgVolume).toBeCloseTo(6.58e6, -4);
+    expect(brkb?.dividendYield).toBeUndefined();
+    expect(brkb?.quarterlyDividend).toBeUndefined();
+  });
 });

@@ -26,7 +26,10 @@ export function StatsGrid({ quote }: StatsGridProps) {
       label: isKraken ? 'UTC open' : isCrypto ? '24h ref' : 'Prev close',
       value: formatPrice(quote.previousClose, quote.assetClass),
     },
-    { label: 'Mkt cap', value: formatCompactNumber(quote.marketCap) },
+    {
+      label: quote.assetClass === 'etf' ? 'Net assets' : 'Mkt cap',
+      value: formatCompactNumber(quote.marketCap),
+    },
     {
       label: isEquityLike ? 'P/E ratio' : '24h Volume',
       value: isEquityLike ? formatRatio(quote.peRatio) : formatCompactNumber(quote.volume),
@@ -45,7 +48,7 @@ export function StatsGrid({ quote }: StatsGridProps) {
       { label: 'Div yield', value: formatDividendYield(quote.dividendYield) },
       {
         label: 'Qtrly div',
-        value: quote.quarterlyDividend !== undefined ? quote.quarterlyDividend.toFixed(2) : '—',
+        value: formatRatio(quote.quarterlyDividend),
       },
     );
   }

@@ -50,7 +50,14 @@ export interface WorkerHealthResponse {
   service: string;
   version: string;
   upstreamOk?: boolean;
-  upstreamSample?: { symbol: string; regularPrice: number; overnightPrice?: number };
+  upstreamSample?: {
+    symbol: string;
+    regularPrice: number;
+    overnightPrice?: number;
+    marketCap?: number;
+    peRatio?: number;
+    quoteSource?: 'v7' | 'v8';
+  };
   upstreamDetail?: string;
 }
 

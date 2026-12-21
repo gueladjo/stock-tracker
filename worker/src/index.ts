@@ -113,6 +113,9 @@ export async function handleWorkerRequest(
                 symbol: sample.symbol,
                 regularPrice: sample.regularPrice,
                 overnightPrice: sample.overnightPrice,
+                marketCap: sample.marketCap,
+                peRatio: sample.peRatio,
+                quoteSource: outcome.quoteSource,
               }
             : undefined,
           upstreamDetail: sample ? undefined : (outcome.upstreamError ?? 'Yahoo Finance returned no data'),

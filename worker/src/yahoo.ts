@@ -63,7 +63,21 @@ export interface NormalizedSearchItem {
 }
 
 const YAHOO_UA =
-  'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
+
+const YAHOO_JSON_HEADERS: Record<string, string> = {
+  'User-Agent': YAHOO_UA,
+  Accept: 'application/json, text/plain, */*',
+  'Accept-Language': 'en-US,en;q=0.9',
+};
+
+const YAHOO_AUTH_HEADERS: Record<string, string> = {
+  'User-Agent': YAHOO_UA,
+  Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+  'Accept-Language': 'en-US,en;q=0.9',
+};
+
+const YAHOO_HOSTS = ['query2.finance.yahoo.com', 'query1.finance.yahoo.com'] as const;
 
 const QUOTE_FIELDS = [
   'symbol',
@@ -84,6 +98,7 @@ const QUOTE_FIELDS = [
   'regularMarketDayLow',
   'regularMarketVolume',
   'averageDailyVolume3Month',
+  'averageDailyVolume10Day',
   'preMarketPrice',
   'preMarketChange',
   'preMarketChangePercent',
@@ -97,11 +112,14 @@ const QUOTE_FIELDS = [
   'overnightMarketChangePercent',
   'overnightMarketTime',
   'marketCap',
+  'netAssets',
   'trailingPE',
   'fiftyTwoWeekHigh',
   'fiftyTwoWeekLow',
   'trailingAnnualDividendYield',
   'dividendYield',
+  'dividendRate',
+  'trailingAnnualDividendRate',
   'lastDividendValue',
 ].join(',');
 
@@ -135,6 +153,7 @@ function toMs(epochSec: unknown): number | undefined {
 
 export const YAHOO_AUTH_TIMEOUT_MS = 3_500;
 export const YAHOO_DATA_TIMEOUT_MS = 6_500;
+export const CNBC_ENRICH_TIMEOUT_MS = 3_500;
 
 async function fetchWithTimeout(
   fetchFn: typeof fetch,
@@ -153,6 +172,10 @@ async function fetchWithTimeout(
 
 function num(v: unknown): number | undefined {
   return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+}
+
+function positiveNum(v: unknown): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined;
 }
 
 async function parseJsonBody<T>(
@@ -178,16 +201,22 @@ export function normalizeYahooQuoteRecord(
     typeof raw.quoteType === 'string' ? raw.quoteType : undefined,
     symbol,
   );
-  const rawDivYield = num(raw.dividendYield);
-  const rawTrailingYield = num(raw.trailingAnnualDividendYield);
+  const rawDivYield = positiveNum(raw.dividendYield);
+  const rawTrailingYield = positiveNum(raw.trailingAnnualDividendYield);
   // Yahoo v7 `dividendYield` is reported in percent (e.g., 0.03 = 0.03%), whereas
   // `trailingAnnualDividendYield` is reported as a decimal fraction (0.0029 -> 0.29%).
   const dividendYield =
-    rawDivYield !== undefined && rawDivYield > 0
+    rawDivYield !== undefined
       ? rawDivYield
-      : rawTrailingYield !== undefined && rawTrailingYield > 0
+      : rawTrailingYield !== undefined
         ? rawTrailingYield * 100
         : undefined;
+
+  // Yahoo v7 rarely returns `lastDividendValue`, but exposes indicated/trailing annual dividend rates.
+  const lastDiv = positiveNum(raw.lastDividendValue);
+  const annualDivRate = positiveNum(raw.dividendRate) ?? positiveNum(raw.trailingAnnualDividendRate);
+  const quarterlyDividend =
+    lastDiv ?? (annualDivRate !== undefined ? Number((annualDivRate / 4).toFixed(4)) : undefined);
 
   return {
     symbol,
@@ -207,69 +236,92 @@ export function normalizeYahooQuoteRecord(
     regularChange: num(raw.regularMarketChange),
     regularChangePercent: num(raw.regularMarketChangePercent),
     regularTime: toMs(raw.regularMarketTime) ?? nowMs,
-    previousClose: num(raw.regularMarketPreviousClose) ?? regularPrice,
-    preMarketPrice: num(raw.preMarketPrice),
+    previousClose: positiveNum(raw.regularMarketPreviousClose) ?? regularPrice,
+    preMarketPrice: positiveNum(raw.preMarketPrice),
     preMarketChange: num(raw.preMarketChange),
     preMarketChangePercent: num(raw.preMarketChangePercent),
     preMarketTime: toMs(raw.preMarketTime),
-    postMarketPrice: num(raw.postMarketPrice),
+    postMarketPrice: positiveNum(raw.postMarketPrice),
     postMarketChange: num(raw.postMarketChange),
     postMarketChangePercent: num(raw.postMarketChangePercent),
     postMarketTime: toMs(raw.postMarketTime),
-    overnightPrice: num(raw.overnightMarketPrice),
+    overnightPrice: positiveNum(raw.overnightMarketPrice),
     overnightChange: num(raw.overnightMarketChange),
     overnightChangePercent: num(raw.overnightMarketChangePercent),
     overnightTime: toMs(raw.overnightMarketTime),
     marketState: typeof raw.marketState === 'string' ? raw.marketState : undefined,
-    open: num(raw.regularMarketOpen),
-    dayHigh: num(raw.regularMarketDayHigh),
-    dayLow: num(raw.regularMarketDayLow),
-    volume: num(raw.regularMarketVolume),
-    avgVolume: num(raw.averageDailyVolume3Month),
-    marketCap: num(raw.marketCap),
-    peRatio: num(raw.trailingPE),
-    fiftyTwoWeekHigh: num(raw.fiftyTwoWeekHigh),
-    fiftyTwoWeekLow: num(raw.fiftyTwoWeekLow),
+    open: positiveNum(raw.regularMarketOpen),
+    dayHigh: positiveNum(raw.regularMarketDayHigh),
+    dayLow: positiveNum(raw.regularMarketDayLow),
+    volume: positiveNum(raw.regularMarketVolume),
+    avgVolume: positiveNum(raw.averageDailyVolume3Month) ?? positiveNum(raw.averageDailyVolume10Day),
+    marketCap: positiveNum(raw.marketCap) ?? positiveNum(raw.netAssets),
+    peRatio: positiveNum(raw.trailingPE),
+    fiftyTwoWeekHigh: positiveNum(raw.fiftyTwoWeekHigh),
+    fiftyTwoWeekLow: positiveNum(raw.fiftyTwoWeekLow),
     dividendYield,
-    quarterlyDividend: num(raw.lastDividendValue),
+    quarterlyDividend,
   };
+}
+
+function extractCookieHeader(headers: Headers): string {
+  const rawList =
+    typeof headers.getSetCookie === 'function'
+      ? headers.getSetCookie()
+      : headers.get('set-cookie')
+        ? [headers.get('set-cookie')!]
+        : [];
+  const pairs: string[] = [];
+  for (const raw of rawList) {
+    const pair = raw.split(';')[0]?.trim();
+    if (pair && pair.includes('=')) pairs.push(pair);
+  }
+  return pairs.join('; ');
 }
 
 async function getYahooAuth(
   fetchFn: typeof fetch,
   nowMs = Date.now(),
-): Promise<{ cookie: string; crumb: string } | null> {
+): Promise<{ cookie: string; crumb: string; cached: boolean } | null> {
   if (crumbCache && crumbCache.expiresAt > nowMs) {
-    return { cookie: crumbCache.cookie, crumb: crumbCache.crumb };
+    return { cookie: crumbCache.cookie, crumb: crumbCache.crumb, cached: true };
   }
   try {
     const cookieRes = await fetchWithTimeout(
       fetchFn,
       'https://fc.yahoo.com',
-      { headers: { 'User-Agent': YAHOO_UA } },
+      { headers: YAHOO_AUTH_HEADERS, redirect: 'manual' },
       YAHOO_AUTH_TIMEOUT_MS,
     );
-    const setCookie = cookieRes.headers.get('set-cookie');
-    const cookie = setCookie ? (setCookie.split(';')[0] ?? '') : '';
+    const cookie = extractCookieHeader(cookieRes.headers);
     if (!cookie) return null;
 
-    const crumbRes = await fetchWithTimeout(
-      fetchFn,
-      'https://query1.finance.yahoo.com/v1/test/getcrumb',
-      {
-        headers: {
-          'User-Agent': YAHOO_UA,
-          Cookie: cookie,
-        },
-      },
-      YAHOO_AUTH_TIMEOUT_MS,
-    );
-    if (!crumbRes.ok) return null;
-    const crumb = (await crumbRes.text()).trim();
-    if (!crumb || crumb.startsWith('<')) return null;
+    for (const host of YAHOO_HOSTS) {
+      try {
+        const crumbRes = await fetchWithTimeout(
+          fetchFn,
+          `https://${host}/v1/test/getcrumb`,
+          {
+            headers: {
+              'User-Agent': YAHOO_UA,
+              Accept: '*/*',
+              'Accept-Language': 'en-US,en;q=0.9',
+              Cookie: cookie,
+            },
+          },
+          YAHOO_AUTH_TIMEOUT_MS,
+        );
+        if (!crumbRes.ok) continue;
+        const crumb = (await crumbRes.text()).trim();
+        if (!crumb || crumb.startsWith('<')) continue;
 
-    crumbCache = { cookie, crumb, expiresAt: nowMs + 30 * 60_000 };
-    return { cookie, crumb };
+        crumbCache = { cookie, crumb, expiresAt: nowMs + 30 * 60_000 };
+        return { cookie, crumb, cached: false };
+      } catch {
+        // Try alternate Yahoo host
+      }
+    }
+    return null;
   } catch {
     return null;
   }
@@ -277,6 +329,7 @@ async function getYahooAuth(
 
 export interface YahooQuotesOutcome {
   quotes: NormalizedWorkerQuote[];
+  quoteSource?: 'v7' | 'v8';
   upstreamError?: string;
   notFound?: boolean;
 }
@@ -337,6 +390,110 @@ export function classifyWorkerEquitySession(
   return day === 5 ? 'closed' : 'overnight';
 }
 
+interface FundamentalStats {
+  open?: number;
+  marketCap?: number;
+  peRatio?: number;
+  avgVolume?: number;
+  dividendYield?: number;
+  quarterlyDividend?: number;
+}
+
+const US_CNBC_SYMBOL_RE = /^[A-Z0-9]{1,6}(?:-[A-Z])?$/;
+const COMPACT_NUMBER_RE = /^\$?\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*([KMBT])?$/i;
+const COMPACT_MULTIPLIERS: Record<string, number> = {
+  K: 1e3,
+  M: 1e6,
+  B: 1e9,
+  T: 1e12,
+};
+
+function parsePositiveStringNumber(v: unknown): number | undefined {
+  if (typeof v === 'number') return positiveNum(v);
+  if (typeof v !== 'string') return undefined;
+  const cleaned = v.replace(/[$,%\s,]/g, '').trim();
+  if (!cleaned) return undefined;
+  const parsed = Number(cleaned);
+  return positiveNum(parsed);
+}
+
+function parseCompactStat(v: unknown): number | undefined {
+  if (typeof v === 'number') return positiveNum(v);
+  if (typeof v !== 'string') return undefined;
+  const match = COMPACT_NUMBER_RE.exec(v.trim());
+  if (!match) return undefined;
+  const base = Number((match[1] ?? '').replace(/,/g, ''));
+  if (!Number.isFinite(base) || base <= 0) return undefined;
+  const unit = (match[2] ?? '').toUpperCase();
+  const mult = unit ? (COMPACT_MULTIPLIERS[unit] ?? 1) : 1;
+  return base * mult;
+}
+
+/**
+ * Best-effort batched fundamental stats fallback (Open, Market Cap, P/E, Avg Vol, Dividend Yield,
+ * Quarterly Dividend) via CNBC's public quote service when Yahoo v7 auth is unavailable.
+ */
+async function fetchCnbcFundamentals(
+  symbols: readonly string[],
+  fetchFn: typeof fetch,
+): Promise<Record<string, FundamentalStats>> {
+  const cnbcToYahoo = new Map<string, string>();
+  const cnbcSymbols: string[] = [];
+  for (const sym of symbols) {
+    if (!US_CNBC_SYMBOL_RE.test(sym)) continue;
+    const mapped = sym.replace(/-/g, '.');
+    if (!cnbcToYahoo.has(mapped)) {
+      cnbcToYahoo.set(mapped, sym);
+      cnbcSymbols.push(mapped);
+    }
+  }
+  if (cnbcSymbols.length === 0) return {};
+
+  const url = `https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols=${encodeURIComponent(cnbcSymbols.join('|'))}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json&events=1`;
+  try {
+    const res = await fetchWithTimeout(fetchFn, url, { headers: YAHOO_JSON_HEADERS }, CNBC_ENRICH_TIMEOUT_MS);
+    if (!res.ok) return {};
+    const parsed = await parseJsonBody<{
+      FormattedQuoteResult?: {
+        FormattedQuote?: Record<string, unknown> | Record<string, unknown>[];
+      };
+    }>(res, 'CNBC quote fundamentals');
+    if (!parsed.ok) return {};
+    const rawItems = parsed.data.FormattedQuoteResult?.FormattedQuote;
+    const items = Array.isArray(rawItems) ? rawItems : rawItems ? [rawItems] : [];
+
+    const out: Record<string, FundamentalStats> = {};
+    for (const item of items) {
+      if (!item || typeof item !== 'object') continue;
+      if (item.code !== 0 && item.code !== '0') continue;
+      const cnbcSym = typeof item.symbol === 'string' ? item.symbol.trim().toUpperCase() : '';
+      const yahooSym = cnbcToYahoo.get(cnbcSym);
+      if (!yahooSym) continue;
+
+      const eventData =
+        item.EventData && typeof item.EventData === 'object'
+          ? (item.EventData as Record<string, unknown>)
+          : undefined;
+      const annualDiv = parsePositiveStringNumber(item.dividend);
+      const divAmount = parsePositiveStringNumber(eventData?.div_amount);
+      const quarterlyDividend =
+        divAmount ?? (annualDiv !== undefined ? Number((annualDiv / 4).toFixed(4)) : undefined);
+
+      out[yahooSym] = {
+        open: parsePositiveStringNumber(item.open),
+        marketCap: parseCompactStat(item.mktcapView),
+        peRatio: parsePositiveStringNumber(item.pe),
+        avgVolume: parseCompactStat(item.tendayavgvol),
+        dividendYield: parsePositiveStringNumber(item.dividendyield),
+        quarterlyDividend,
+      };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
 async function fetchQuoteFromChartFallback(
   symbol: string,
   fetchFn: typeof fetch,
@@ -345,12 +502,7 @@ async function fetchQuoteFromChartFallback(
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=1d&interval=5m&includePrePost=true`;
   let res: Response;
   try {
-    res = await fetchWithTimeout(
-      fetchFn,
-      url,
-      { headers: { 'User-Agent': YAHOO_UA } },
-      YAHOO_DATA_TIMEOUT_MS,
-    );
+    res = await fetchWithTimeout(fetchFn, url, { headers: YAHOO_JSON_HEADERS }, YAHOO_DATA_TIMEOUT_MS);
   } catch (err) {
     return { quote: null, error: err instanceof Error ? err.message : 'Upstream network error' };
   }
@@ -366,7 +518,7 @@ async function fetchQuoteFromChartFallback(
       result?: Array<{
         meta?: Record<string, unknown>;
         timestamp?: number[];
-        indicators?: { quote?: Array<{ close?: (number | null)[] }> };
+        indicators?: { quote?: Array<{ open?: (number | null)[]; close?: (number | null)[] }> };
       }>;
     };
   }>(res, 'Yahoo Finance chart fallback');
@@ -395,10 +547,12 @@ async function fetchQuoteFromChartFallback(
     typeof meta.instrumentType === 'string' ? meta.instrumentType : undefined,
     symbol,
   );
-  const previousClose = num(meta.chartPreviousClose) ?? num(meta.previousClose) ?? regularPrice;
+  const previousClose =
+    positiveNum(meta.chartPreviousClose) ?? positiveNum(meta.previousClose) ?? regularPrice;
 
   // Check if the latest chart tick is newer than regularMarketTime (e.g., extended hours).
   const timestamps = first.timestamp ?? [];
+  const opens = first.indicators?.quote?.[0]?.open ?? [];
   const closes = first.indicators?.quote?.[0]?.close ?? [];
   let latestPrice: number | undefined;
   let latestTime: number | undefined;
@@ -412,8 +566,27 @@ async function fetchQuoteFromChartFallback(
     }
   }
 
-  const regTime = toMs(meta.regularMarketTime) ?? nowMs;
+  // Yahoo v8 chart meta omits `regularMarketOpen`; derive regular Open from the first regular bar.
   const isEquityLike = assetClass === 'equity' || assetClass === 'etf';
+  const currentPeriod =
+    meta.currentTradingPeriod && typeof meta.currentTradingPeriod === 'object'
+      ? (meta.currentTradingPeriod as { regular?: { start?: unknown } })
+      : undefined;
+  const regularStartSec = num(currentPeriod?.regular?.start);
+
+  let derivedOpen = positiveNum(meta.regularMarketOpen);
+  if (derivedOpen === undefined && opens.length > 0) {
+    for (let i = 0; i < timestamps.length; i++) {
+      const o = opens[i];
+      const t = timestamps[i];
+      if (typeof o !== 'number' || !Number.isFinite(o) || o <= 0 || typeof t !== 'number') continue;
+      if (isEquityLike && regularStartSec !== undefined && t < regularStartSec) continue;
+      derivedOpen = o;
+      break;
+    }
+  }
+
+  const regTime = toMs(meta.regularMarketTime) ?? nowMs;
   const hasNewerTick =
     isEquityLike && latestPrice !== undefined && latestTime !== undefined && latestTime > regTime;
   const latestSession =
@@ -468,35 +641,32 @@ async function fetchQuoteFromChartFallback(
       postMarketTime,
       overnightPrice,
       overnightTime,
-      open: num(meta.regularMarketOpen),
-      dayHigh: num(meta.regularMarketDayHigh),
-      dayLow: num(meta.regularMarketDayLow),
-      volume: num(meta.regularMarketVolume),
-      fiftyTwoWeekHigh: num(meta.fiftyTwoWeekHigh),
-      fiftyTwoWeekLow: num(meta.fiftyTwoWeekLow),
+      open: derivedOpen,
+      dayHigh: positiveNum(meta.regularMarketDayHigh),
+      dayLow: positiveNum(meta.regularMarketDayLow),
+      volume: positiveNum(meta.regularMarketVolume),
+      fiftyTwoWeekHigh: positiveNum(meta.fiftyTwoWeekHigh),
+      fiftyTwoWeekLow: positiveNum(meta.fiftyTwoWeekLow),
     },
   };
 }
 
-export async function fetchYahooQuotes(
-  symbols: readonly string[],
-  fetchFn: typeof fetch = fetch,
-  nowMs = Date.now(),
-): Promise<YahooQuotesOutcome> {
-  const unique = [...new Set(symbols.map((s) => s.trim().toUpperCase()).filter(Boolean))].slice(0, 40);
-  if (unique.length === 0) return { quotes: [] };
-
+async function fetchYahooV7Batch(
+  unique: readonly string[],
+  auth: { cookie: string; crumb: string },
+  fetchFn: typeof fetch,
+  nowMs: number,
+): Promise<{ quotes?: NormalizedWorkerQuote[]; error?: string; authRejected?: boolean }> {
   let lastError: string | undefined;
-  const auth = await getYahooAuth(fetchFn, nowMs);
-  if (auth) {
-    const url = `https://query2.finance.yahoo.com/v7/finance/quote?symbols=${encodeURIComponent(unique.join(','))}&fields=${encodeURIComponent(QUOTE_FIELDS)}&crumb=${encodeURIComponent(auth.crumb)}`;
+  for (const host of YAHOO_HOSTS) {
+    const url = `https://${host}/v7/finance/quote?symbols=${encodeURIComponent(unique.join(','))}&fields=${encodeURIComponent(QUOTE_FIELDS)}&crumb=${encodeURIComponent(auth.crumb)}`;
     try {
       const res = await fetchWithTimeout(
         fetchFn,
         url,
         {
           headers: {
-            'User-Agent': YAHOO_UA,
+            ...YAHOO_JSON_HEADERS,
             Cookie: auth.cookie,
           },
         },
@@ -512,23 +682,74 @@ export async function fetchYahooQuotes(
             .map((item) => normalizeYahooQuoteRecord(item, nowMs))
             .filter((item): item is NormalizedWorkerQuote => item !== null);
           if (normalized.length > 0) return { quotes: normalized };
-          lastError = 'Yahoo v7 quote endpoint returned no results';
-        } else {
-          lastError = parsed.error;
+          return { error: 'Yahoo v7 quote endpoint returned no results' };
         }
-      } else {
-        lastError = `Yahoo v7 quote endpoint returned HTTP ${res.status}`;
-        if (res.status === 401 || res.status === 403) {
-          resetCrumbCache();
-        }
+        lastError = parsed.error;
+        continue;
+      }
+      lastError = `Yahoo v7 quote endpoint returned HTTP ${res.status}`;
+      if (res.status === 401 || res.status === 403) {
+        resetCrumbCache();
+        return { error: lastError, authRejected: true };
       }
     } catch (err) {
       lastError = err instanceof Error ? err.message : 'Yahoo v7 request failed';
     }
   }
+  return { error: lastError };
+}
 
-  const settled = await Promise.all(unique.map((sym) => fetchQuoteFromChartFallback(sym, fetchFn, nowMs)));
-  const quotes = settled.map((r) => r.quote).filter((item): item is NormalizedWorkerQuote => item !== null);
+export async function fetchYahooQuotes(
+  symbols: readonly string[],
+  fetchFn: typeof fetch = fetch,
+  nowMs = Date.now(),
+  options: { enrichFundamentals?: boolean } = {},
+): Promise<YahooQuotesOutcome> {
+  const { enrichFundamentals = true } = options;
+  const unique = [...new Set(symbols.map((s) => s.trim().toUpperCase()).filter(Boolean))].slice(0, 40);
+  if (unique.length === 0) return { quotes: [] };
+
+  let lastError: string | undefined;
+  let auth = await getYahooAuth(fetchFn, nowMs);
+  if (auth) {
+    let v7 = await fetchYahooV7Batch(unique, auth, fetchFn, nowMs);
+    if (v7.authRejected && auth.cached) {
+      auth = await getYahooAuth(fetchFn, nowMs);
+      if (auth) {
+        v7 = await fetchYahooV7Batch(unique, auth, fetchFn, nowMs);
+      }
+    }
+    if (v7.quotes && v7.quotes.length > 0) {
+      return { quotes: v7.quotes, quoteSource: 'v7' };
+    }
+    lastError = v7.error;
+  }
+
+  const [settled, cnbcExtras] = await Promise.all([
+    Promise.all(unique.map((sym) => fetchQuoteFromChartFallback(sym, fetchFn, nowMs))),
+    enrichFundamentals
+      ? fetchCnbcFundamentals(unique, fetchFn)
+      : Promise.resolve({} as Record<string, FundamentalStats>),
+  ]);
+
+  const quotes = settled
+    .map((r) => r.quote)
+    .filter((item): item is NormalizedWorkerQuote => item !== null)
+    .map((quote) => {
+      if (quote.assetClass !== 'equity' && quote.assetClass !== 'etf') return quote;
+      const extra = cnbcExtras[quote.symbol];
+      if (!extra) return quote;
+      return {
+        ...quote,
+        open: quote.open ?? extra.open,
+        marketCap: quote.marketCap ?? extra.marketCap,
+        peRatio: quote.peRatio ?? extra.peRatio,
+        avgVolume: quote.avgVolume ?? extra.avgVolume,
+        dividendYield: quote.dividendYield ?? extra.dividendYield,
+        quarterlyDividend: quote.quarterlyDividend ?? extra.quarterlyDividend,
+      };
+    });
+
   const firstFallbackError = settled.find((r) => r.error)?.error;
   const allNotFound = settled.length > 0 && settled.every((r) => r.notFound === true);
 
@@ -541,7 +762,7 @@ export async function fetchYahooQuotes(
       upstreamError: firstFallbackError ?? lastError ?? 'Yahoo Finance returned no quote data',
     };
   }
-  return { quotes };
+  return { quotes, quoteSource: 'v8' };
 }
 
 const YAHOO_RANGE_PARAMS: Record<WorkerChartRange, { range: string; interval: string; prePost: boolean }> = {
@@ -567,12 +788,7 @@ export async function fetchYahooChart(
 
   let res: Response;
   try {
-    res = await fetchWithTimeout(
-      fetchFn,
-      url,
-      { headers: { 'User-Agent': YAHOO_UA } },
-      YAHOO_DATA_TIMEOUT_MS,
-    );
+    res = await fetchWithTimeout(fetchFn, url, { headers: YAHOO_JSON_HEADERS }, YAHOO_DATA_TIMEOUT_MS);
   } catch (err) {
     return { chart: null, upstreamError: err instanceof Error ? err.message : 'Upstream network error' };
   }
@@ -644,7 +860,7 @@ export async function fetchYahooChart(
   // On 1D equity/ETF charts, stitch the latest Blue Ocean overnight quote if it is newer than the last bar.
   if (range === '1D' && (assetClass === 'equity' || assetClass === 'etf')) {
     try {
-      const outcome = await fetchYahooQuotes([sym], fetchFn, nowMs);
+      const outcome = await fetchYahooQuotes([sym], fetchFn, nowMs, { enrichFundamentals: false });
       const quote = outcome.quotes[0];
       const lastTs = points[points.length - 1]?.timestamp ?? 0;
       if (quote?.overnightPrice && quote.overnightTime && quote.overnightTime > lastTs) {
@@ -678,12 +894,7 @@ export async function fetchYahooSearch(
   const url = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(q)}&quotesCount=10&newsCount=0`;
   let res: Response;
   try {
-    res = await fetchWithTimeout(
-      fetchFn,
-      url,
-      { headers: { 'User-Agent': YAHOO_UA } },
-      YAHOO_DATA_TIMEOUT_MS,
-    );
+    res = await fetchWithTimeout(fetchFn, url, { headers: YAHOO_JSON_HEADERS }, YAHOO_DATA_TIMEOUT_MS);
   } catch (err) {
     return {
       results: [],

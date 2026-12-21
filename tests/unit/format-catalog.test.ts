@@ -9,8 +9,10 @@ import {
 import {
   formatCompactNumber,
   formatCompactPriceParts,
+  formatDividendYield,
   formatPercent,
   formatPrice,
+  formatRatio,
   formatSignedChange,
   symbolMonogram,
 } from '@/domain/format';
@@ -79,6 +81,12 @@ describe('formatters and catalog', () => {
     expect(formatCompactNumber(1.85e12)).toBe('1.85T');
     expect(formatCompactNumber(64.6e9)).toBe('64.60B');
     expect(formatCompactNumber(16_420_000)).toBe('16.42M');
+    expect(formatRatio(24.916)).toBe('24.92');
+    expect(formatRatio(0.525)).toBe('0.53');
+    expect(formatRatio(0)).toBe('—');
+    expect(formatRatio(-1.5)).toBe('—');
+    expect(formatDividendYield(0.3)).toBe('0.30%');
+    expect(formatDividendYield(0)).toBe('—');
   });
 
   it('infers asset classes, filters categories, and ranks catalog searches cleanly', () => {
