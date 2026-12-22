@@ -747,7 +747,7 @@ async function fetchCnbcDirectChart(
   const rawBars = fetched.body.barData?.priceBars ?? [];
   const deduped = new Map<number, { timestamp: number; price: number; volume?: number }>();
   for (const bar of rawBars) {
-    const ts = toMs(bar.tradeTimeinMills);
+    const ts = positiveNum(bar.tradeTimeinMills);
     const price = parsePositiveStringNumber(bar.close);
     if (ts === undefined || price === undefined) continue;
     const volume = parseCompactStat(bar.volume);

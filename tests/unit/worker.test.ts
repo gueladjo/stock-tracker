@@ -919,6 +919,18 @@ describe('Cloudflare Worker proxy', () => {
           },
         });
       }
+      if (url.startsWith('https://ts-api.cnbc.com/harmony/app/charts/ALL.json')) {
+        cnbcUrls.push(url);
+        return jsonRes({
+          barData: {
+            priceBars: [
+              // Pre-Sep-2001 epoch ms (< 1e12) must remain in milliseconds and sort before 2026
+              { close: '28.27', tradeTimeinMills: 654_753_600_000 },
+              { close: '90.02', tradeTimeinMills: 1_790_827_200_000 },
+            ],
+          },
+        });
+      }
       if (url.startsWith('https://ts-api.cnbc.com/harmony/app/charts/1M.json')) {
         cnbcUrls.push(url);
         return jsonRes({
@@ -1070,6 +1082,18 @@ describe('Cloudflare Worker proxy', () => {
     const chartYtd = (await chartYtdRes.json()) as { points: Array<{ price: number }> };
     expect(chartYtd.points[0]?.price).toBe(75.5);
     expect(chartYtd.points[chartYtd.points.length - 1]?.price).toBe(90.61);
+
+    const chartMaxRes = await handleWorkerRequest(
+      new Request('https://worker.test/api/chart?symbol=BRN=F&range=MAX'),
+      { ALLOWED_ORIGINS: '*' },
+      mockFetch,
+    );
+    expect(chartMaxRes.status).toBe(200);
+    const chartMax = (await chartMaxRes.json()) as { points: Array<{ timestamp: number; price: number }> };
+    expect(chartMax.points).toEqual([
+      { timestamp: 654_753_600_000, price: 28.27 },
+      { timestamp: 1_790_827_200_000, price: 90.02 },
+    ]);
 
     // 5. Worker /api/search surfaces BRN=F alongside Yahoo BZ=F for Brent queries
     const searchRes = await handleWorkerRequest(
