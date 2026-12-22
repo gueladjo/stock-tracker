@@ -1106,4 +1106,110 @@ describe('Cloudflare Worker proxy', () => {
     expect(searchBody.results.map((r) => r.symbol)).toEqual(['BRN=F', 'BZ=F']);
     expect(cnbcUrls.length).toBeGreaterThanOrEqual(4);
   });
+
+  it('fails over across CNBC @LCO.1 / %40LCO.1 CDN keys, fallback buckets, and isolate cache on transient Harmony 503 payloads', async () => {
+    const barBaseMs = Date.parse('2026-12-22T14:00:00Z');
+    const cnbcErrorPayload = {
+      status: 'ERROR',
+      statusMessage: 'Error in getting bars for symbol: @LCO.1 and barType: ONE_MIN 503 Backend fetch failed',
+    };
+
+    // 1. 1D primary `?symbol=@LCO.1` returns CNBC's cached ERROR payload -> automatically fails over to `%40LCO.1`
+    const failoverFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.startsWith('https://quote.cnbc.com/')) {
+        return jsonRes({
+          FormattedQuoteResult: {
+            FormattedQuote: [
+              {
+                symbol: '@LCO.1',
+                code: 0,
+                last: '93.08',
+                previous_day_closing: '90.61',
+                last_time: '2026-12-22T15:12:00.000+0100',
+              },
+            ],
+          },
+        });
+      }
+      if (url === 'https://ts-api.cnbc.com/harmony/app/charts/1D.json?symbol=@LCO.1') {
+        return jsonRes(cnbcErrorPayload);
+      }
+      if (url === 'https://ts-api.cnbc.com/harmony/app/charts/1D.json?symbol=%40LCO.1') {
+        return jsonRes({
+          barData: {
+            priceBars: [
+              { close: '90.90', tradeTimeinMills: barBaseMs },
+              { close: '93.00', tradeTimeinMills: barBaseMs + 5 * 60_000 },
+            ],
+          },
+        });
+      }
+      if (url.includes('/charts/1M.json')) {
+        return jsonRes(cnbcErrorPayload);
+      }
+      if (url === 'https://ts-api.cnbc.com/harmony/app/charts/YTD.json?symbol=@LCO.1') {
+        return jsonRes({
+          barData: {
+            priceBars: [
+              { close: '84.78', tradeTimeinMills: Date.parse('2026-12-16T05:00:00Z') },
+              { close: '89.66', tradeTimeinMills: Date.parse('2026-12-17T05:00:00Z') },
+              { close: '90.02', tradeTimeinMills: Date.parse('2026-12-18T05:00:00Z') },
+              { close: '90.61', tradeTimeinMills: Date.parse('2026-12-21T05:00:00Z') },
+            ],
+          },
+        });
+      }
+      return jsonRes(cnbcErrorPayload);
+    };
+
+    const res1d = await handleWorkerRequest(
+      new Request('https://worker.test/api/chart?symbol=BRN=F&range=1D'),
+      { ALLOWED_ORIGINS: '*' },
+      failoverFetch,
+    );
+    expect(res1d.status).toBe(200);
+    const body1d = (await res1d.json()) as { previousClose: number; points: Array<{ price: number }> };
+    expect(body1d.previousClose).toBe(90.61);
+    expect(body1d.points.map((p) => p.price)).toEqual([90.9, 93.0, 93.08]);
+
+    // 2. 5D falls back from failed 1M bucket to YTD bucket automatically
+    const res5d = await handleWorkerRequest(
+      new Request('https://worker.test/api/chart?symbol=BRN=F&range=5D'),
+      { ALLOWED_ORIGINS: '*' },
+      failoverFetch,
+    );
+    expect(res5d.status).toBe(200);
+    const body5d = (await res5d.json()) as { points: Array<{ price: number }> };
+    expect(body5d.points.map((p) => p.price)).toEqual([84.78, 89.66, 90.02, 90.61]);
+
+    // 3. When all CNBC 1D chart candidates transiently error, fall back to the last-known-good isolate cache
+    const allChartErrFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.startsWith('https://quote.cnbc.com/')) {
+        return jsonRes({
+          FormattedQuoteResult: {
+            FormattedQuote: [
+              {
+                symbol: '@LCO.1',
+                code: 0,
+                last: '93.25',
+                previous_day_closing: '90.61',
+                last_time: '2026-12-22T15:18:00.000+0100',
+              },
+            ],
+          },
+        });
+      }
+      return jsonRes(cnbcErrorPayload);
+    };
+    const resCached = await handleWorkerRequest(
+      new Request('https://worker.test/api/chart?symbol=BRN=F&range=1D'),
+      { ALLOWED_ORIGINS: '*' },
+      allChartErrFetch,
+    );
+    expect(resCached.status).toBe(200);
+    const bodyCached = (await resCached.json()) as { points: Array<{ price: number }> };
+    expect(bodyCached.points[bodyCached.points.length - 1]?.price).toBe(93.25);
+  });
 });

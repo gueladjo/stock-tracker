@@ -130,9 +130,12 @@ const QUOTE_FIELDS = [
 ].join(',');
 
 let crumbCache: { cookie: string; crumb: string; expiresAt: number } | null = null;
+const cnbcChartFallbackCache = new Map<string, { chart: NormalizedWorkerChart; fetchedAt: number }>();
+const CNBC_CHART_FALLBACK_TTL_MS = 15 * 60_000;
 
 export function resetCrumbCache(): void {
   crumbCache = null;
+  cnbcChartFallbackCache.clear();
 }
 
 export function mapYahooAssetClass(quoteType: string | undefined, symbol: string): WorkerAssetClass {
@@ -662,16 +665,34 @@ async function fetchCnbcDirectQuotes(
   }
 }
 
-const CNBC_CHART_BUCKET: Record<WorkerChartRange, '1D' | '1M' | '5Y' | 'ALL'> = {
-  '1D': '1D',
-  '5D': '1M',
-  '1M': '1M',
-  '6M': '1M',
-  YTD: '1M',
-  '1Y': '1M',
-  '5Y': '5Y',
-  MAX: 'ALL',
+type CnbcChartBucket = '1D' | '1M' | '6M' | 'YTD' | '5Y' | 'ALL';
+
+const CNBC_CHART_BUCKETS: Record<WorkerChartRange, readonly CnbcChartBucket[]> = {
+  '1D': ['1D'],
+  '5D': ['1M', 'YTD', '6M'],
+  '1M': ['1M', 'YTD', '6M'],
+  '6M': ['1M', '6M', 'YTD'],
+  YTD: ['1M', 'YTD', '6M'],
+  '1Y': ['1M', '6M', 'YTD'],
+  '5Y': ['5Y'],
+  MAX: ['ALL'],
 };
+
+function buildCnbcChartCandidateUrls(cnbcSymbol: string, range: WorkerChartRange): string[] {
+  const buckets = CNBC_CHART_BUCKETS[range] ?? ['1D'];
+  const encoded = encodeURIComponent(cnbcSymbol);
+  // CNBC's Harmony CDN caches separately by raw query string (e.g., `?symbol=@LCO.1` vs `%40LCO.1`)
+  // and occasionally caches a transient backend 503 under one key while the alternate key is healthy.
+  const rawAt = encoded.replace(/%40/g, '@');
+  const variants = rawAt !== encoded ? [rawAt, encoded] : [encoded];
+  const urls: string[] = [];
+  for (const bucket of buckets) {
+    for (const symParam of variants) {
+      urls.push(`https://ts-api.cnbc.com/harmony/app/charts/${bucket}.json?symbol=${symParam}`);
+    }
+  }
+  return urls;
+}
 
 function downsamplePoints(
   points: { timestamp: number; price: number; volume?: number }[],
@@ -698,12 +719,14 @@ async function fetchCnbcDirectChart(
   spec: CnbcDirectSymbolSpec,
   range: WorkerChartRange,
   fetchFn: typeof fetch,
+  nowMs: number,
   budget: RequestBudget,
 ): Promise<YahooChartOutcome> {
-  const bucket = CNBC_CHART_BUCKET[range] ?? '1D';
-  const url = `https://ts-api.cnbc.com/harmony/app/charts/${bucket}.json?symbol=${encodeURIComponent(spec.cnbcSymbol)}`;
+  const candidateUrls = buildCnbcChartCandidateUrls(spec.cnbcSymbol, range);
 
   type CnbcChartBody = {
+    status?: unknown;
+    statusMessage?: unknown;
     barData?: {
       priceBars?: Array<{
         close?: unknown;
@@ -713,52 +736,94 @@ async function fetchCnbcDirectChart(
     };
   };
 
-  const chartTimeout = budget.cap(YAHOO_DATA_TIMEOUT_MS);
   const quoteTimeout = range === '1D' ? budget.cap(CNBC_ENRICH_TIMEOUT_MS) : 0;
-
-  const chartPromise: Promise<{ ok: true; body: CnbcChartBody } | { ok: false; error: string }> = withTimeout(
-    chartTimeout,
-    async (signal) => {
-      const res = await fetchFn(url, { headers: YAHOO_JSON_HEADERS, signal });
-      if (!res.ok) {
-        return { ok: false as const, error: `CNBC chart returned HTTP ${res.status}` };
-      }
-      const parsed = await parseJsonBody<CnbcChartBody>(res, 'CNBC chart', signal);
-      if (!parsed.ok) {
-        return { ok: false as const, error: parsed.error };
-      }
-      return { ok: true as const, body: parsed.data };
-    },
-  ).catch((err) => ({
-    ok: false as const,
-    error: err instanceof Error ? err.message : 'CNBC chart network error',
-  }));
-
   const quotePromise =
     quoteTimeout >= 200
       ? fetchCnbcDirectQuotes([spec], fetchFn, quoteTimeout).catch(() => ({ quotes: [] }))
       : Promise.resolve({ quotes: [] as NormalizedWorkerQuote[] });
 
-  const [fetched, quoteRes] = await Promise.all([chartPromise, quotePromise]);
+  const barsPromise = (async (): Promise<
+    { ok: true; bars: { timestamp: number; price: number; volume?: number }[] } | { ok: false; error: string }
+  > => {
+    let lastError = `No CNBC chart bars returned for ${spec.symbol}`;
+    for (let i = 0; i < candidateUrls.length; i++) {
+      const url = candidateUrls[i]!;
+      const remainingCandidates = candidateUrls.length - i;
+      const avail = budget.cap(YAHOO_DATA_TIMEOUT_MS);
+      if (avail < 200) break;
+      const attemptTimeout = Math.max(
+        600,
+        Math.min(3_000, Math.floor(avail / Math.min(remainingCandidates, 2))),
+      );
+      try {
+        const res = await withTimeout(attemptTimeout, async (signal) => {
+          const httpRes = await fetchFn(url, { headers: YAHOO_JSON_HEADERS, signal });
+          if (!httpRes.ok) {
+            return { ok: false as const, error: `CNBC chart returned HTTP ${httpRes.status}` };
+          }
+          const parsed = await parseJsonBody<CnbcChartBody>(httpRes, 'CNBC chart', signal);
+          if (!parsed.ok) {
+            return { ok: false as const, error: parsed.error };
+          }
+          const rawBars = parsed.data.barData?.priceBars ?? [];
+          const deduped = new Map<number, { timestamp: number; price: number; volume?: number }>();
+          for (const bar of rawBars) {
+            const ts = positiveNum(bar.tradeTimeinMills);
+            const price = parsePositiveStringNumber(bar.close);
+            if (ts === undefined || price === undefined) continue;
+            const volume = parseCompactStat(bar.volume);
+            deduped.set(ts, { timestamp: ts, price, ...(volume !== undefined ? { volume } : {}) });
+          }
+          const sorted = [...deduped.values()].sort((a, b) => a.timestamp - b.timestamp);
+          if (sorted.length > 0) {
+            return { ok: true as const, bars: sorted };
+          }
+          const statusMsg =
+            typeof parsed.data.statusMessage === 'string' && parsed.data.statusMessage.trim()
+              ? parsed.data.statusMessage.trim().slice(0, 120)
+              : `No CNBC chart bars returned for ${spec.symbol}`;
+          return { ok: false as const, error: statusMsg };
+        });
+        if (res.ok) return res;
+        lastError = res.error;
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : 'CNBC chart network error';
+      }
+    }
+    return { ok: false, error: lastError };
+  })();
+
+  const [fetched, quoteRes] = await Promise.all([barsPromise, quotePromise]);
+  const liveQuote = quoteRes.quotes[0];
+  const cacheKey = `${spec.symbol}:${range}`;
+
   if (!fetched.ok) {
+    const cached = cnbcChartFallbackCache.get(cacheKey);
+    if (cached && nowMs - cached.fetchedAt <= CNBC_CHART_FALLBACK_TTL_MS) {
+      let cachedPoints = cached.chart.points;
+      if (
+        range === '1D' &&
+        liveQuote?.regularTime &&
+        cachedPoints.length > 0 &&
+        liveQuote.regularTime > cachedPoints[cachedPoints.length - 1]!.timestamp
+      ) {
+        cachedPoints = [...cachedPoints, { timestamp: liveQuote.regularTime, price: liveQuote.regularPrice }];
+      }
+      return {
+        chart: {
+          ...cached.chart,
+          previousClose:
+            range === '1D'
+              ? (liveQuote?.previousClose ?? cached.chart.previousClose)
+              : cached.chart.previousClose,
+          points: cachedPoints,
+        },
+      };
+    }
     return { chart: null, upstreamError: fetched.error };
   }
 
-  const rawBars = fetched.body.barData?.priceBars ?? [];
-  const deduped = new Map<number, { timestamp: number; price: number; volume?: number }>();
-  for (const bar of rawBars) {
-    const ts = positiveNum(bar.tradeTimeinMills);
-    const price = parsePositiveStringNumber(bar.close);
-    if (ts === undefined || price === undefined) continue;
-    const volume = parseCompactStat(bar.volume);
-    deduped.set(ts, { timestamp: ts, price, ...(volume !== undefined ? { volume } : {}) });
-  }
-
-  const sorted = [...deduped.values()].sort((a, b) => a.timestamp - b.timestamp);
-  if (sorted.length === 0) {
-    return { chart: null, upstreamError: `No CNBC chart bars returned for ${spec.symbol}` };
-  }
-
+  const sorted = fetched.bars;
   const latestTs = sorted[sorted.length - 1]!.timestamp;
   let points = sorted;
 
@@ -788,7 +853,6 @@ async function fetchCnbcDirectChart(
     points = recent.length >= 2 ? recent : sorted;
   }
 
-  const liveQuote = quoteRes.quotes[0];
   if (
     range === '1D' &&
     liveQuote?.regularTime &&
@@ -798,17 +862,17 @@ async function fetchCnbcDirectChart(
   }
 
   const previousClose = range === '1D' ? (liveQuote?.previousClose ?? points[0]!.price) : points[0]!.price;
-
-  return {
-    chart: {
-      symbol: spec.symbol,
-      range,
-      currency: liveQuote?.currency ?? spec.currency,
-      previousClose,
-      assetClass: spec.assetClass,
-      points,
-    },
+  const chart: NormalizedWorkerChart = {
+    symbol: spec.symbol,
+    range,
+    currency: liveQuote?.currency ?? spec.currency,
+    previousClose,
+    assetClass: spec.assetClass,
+    points,
   };
+  cnbcChartFallbackCache.set(cacheKey, { chart, fetchedAt: nowMs });
+
+  return { chart };
 }
 
 function parseCompactStat(v: unknown): number | undefined {
@@ -1286,7 +1350,7 @@ export async function fetchYahooChart(
   const budget = new RequestBudget(options.budgetMs ?? WORKER_REQUEST_BUDGET_MS);
   const directSpec = CNBC_DIRECT_SYMBOLS[sym];
   if (directSpec) {
-    return fetchCnbcDirectChart(directSpec, range, fetchFn, budget);
+    return fetchCnbcDirectChart(directSpec, range, fetchFn, nowMs, budget);
   }
 
   const cfg = YAHOO_RANGE_PARAMS[range] ?? YAHOO_RANGE_PARAMS['1D'];
