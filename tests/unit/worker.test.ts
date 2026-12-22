@@ -868,4 +868,218 @@ describe('Cloudflare Worker proxy', () => {
     });
     expect(preOnlyOut.quotes[0]?.open).toBeUndefined();
   });
+
+  it('routes BRN=F quotes, charts, and search directly to CNBC @LCO.1 while keeping BZ=F on Yahoo Finance', async () => {
+    const yahooUrls: string[] = [];
+    const cnbcUrls: string[] = [];
+    const barBaseMs = Date.parse('2026-12-22T14:00:00Z');
+    const cnbcQuotePayload = {
+      FormattedQuoteResult: {
+        FormattedQuote: [
+          {
+            symbol: '@LCO.1',
+            code: 0,
+            name: "ICE Brent Crude (Feb'27)",
+            currencyCode: 'USD',
+            last: '93.00',
+            change: '+2.39',
+            change_pct: '+2.64%',
+            last_time: '2026-12-22T15:51:02.000+0100',
+            previous_day_closing: '90.61',
+            open: '90.70',
+            high: '94.20',
+            low: '90.12',
+            volume: '146,065',
+            yrhiprice: '126.41',
+            yrloprice: '59.40',
+          },
+        ],
+      },
+    };
+
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.startsWith('https://quote.cnbc.com/')) {
+        cnbcUrls.push(url);
+        expect(url).toContain('%40LCO.1');
+        return jsonRes(cnbcQuotePayload);
+      }
+      if (url.startsWith('https://ts-api.cnbc.com/harmony/app/charts/1D.json')) {
+        cnbcUrls.push(url);
+        return jsonRes({
+          barData: {
+            priceBars: [
+              // Older than 24h before final bar -> trimmed out of 1D
+              { close: '89.50', tradeTimeinMills: barBaseMs - 30 * 3600_000, volume: 20 },
+              { close: '90.80', tradeTimeinMills: barBaseMs, volume: 100 },
+              { close: '91.00', tradeTimeinMills: barBaseMs + 60_000, volume: 80 },
+              { close: '92.40', tradeTimeinMills: barBaseMs + 5 * 60_000, volume: 150 },
+              { close: '92.91', tradeTimeinMills: barBaseMs + 10 * 60_000, volume: 200 },
+            ],
+          },
+        });
+      }
+      if (url.startsWith('https://ts-api.cnbc.com/harmony/app/charts/1M.json')) {
+        cnbcUrls.push(url);
+        return jsonRes({
+          barData: {
+            priceBars: [
+              { close: '70.00', tradeTimeinMills: Date.parse('2025-12-23T05:00:00Z') },
+              { close: '75.50', tradeTimeinMills: Date.parse('2026-01-02T05:00:00Z') },
+              { close: '83.17', tradeTimeinMills: Date.parse('2026-12-15T05:00:00Z') },
+              { close: '86.18', tradeTimeinMills: Date.parse('2026-12-16T05:00:00Z') },
+              { close: '89.66', tradeTimeinMills: Date.parse('2026-12-17T05:00:00Z') },
+              { close: '90.02', tradeTimeinMills: Date.parse('2026-12-18T05:00:00Z') },
+              { close: '90.61', tradeTimeinMills: Date.parse('2026-12-21T05:00:00Z') },
+            ],
+          },
+        });
+      }
+      if (url.startsWith('https://fc.yahoo.com')) {
+        yahooUrls.push(url);
+        return new Response('', { status: 404, headers: { 'set-cookie': 'A3=abc123; Path=/;' } });
+      }
+      if (url.includes('/v1/test/getcrumb')) {
+        yahooUrls.push(url);
+        return new Response('test-crumb', { status: 200 });
+      }
+      if (url.includes('/v7/finance/quote')) {
+        yahooUrls.push(url);
+        expect(url).toContain('BZ%3DF');
+        expect(url).not.toContain('BRN%3DF');
+        return jsonRes({
+          quoteResponse: {
+            result: [
+              {
+                symbol: 'BZ=F',
+                longName: 'Brent Crude Oil Last Day Financial Futures',
+                exchange: 'NYM',
+                currency: 'USD',
+                quoteType: 'FUTURE',
+                regularMarketPrice: 90.88,
+                regularMarketChange: 2.29,
+                regularMarketChangePercent: 2.585,
+                regularMarketTime: Math.floor(Date.parse('2026-12-22T14:51:22Z') / 1000),
+                regularMarketPreviousClose: 88.59,
+                regularMarketVolume: 14_394,
+              },
+            ],
+          },
+        });
+      }
+      if (url.includes('/v1/finance/search')) {
+        return jsonRes({
+          quotes: [
+            {
+              symbol: 'BZ=F',
+              longname: 'Brent Crude Oil Last Day Financial Futures',
+              exchange: 'NYM',
+              quoteType: 'FUTURE',
+            },
+          ],
+        });
+      }
+      return jsonRes({}, 404);
+    };
+
+    // 1. Mixed batch fetches BZ=F from Yahoo and BRN=F from CNBC @LCO.1 in parallel
+    const quotesRes = await handleWorkerRequest(
+      new Request('https://worker.test/api/quotes?symbols=BZ=F,BRN=F'),
+      { ALLOWED_ORIGINS: '*' },
+      mockFetch,
+    );
+    expect(quotesRes.status).toBe(200);
+    const quotesBody = (await quotesRes.json()) as {
+      quotes: Array<{
+        symbol: string;
+        name: string;
+        exchange: string;
+        regularPrice: number;
+        regularChange?: number;
+        regularChangePercent?: number;
+        regularTime?: number;
+        previousClose: number;
+        open?: number;
+        dayHigh?: number;
+        dayLow?: number;
+        volume?: number;
+        fiftyTwoWeekHigh?: number;
+        fiftyTwoWeekLow?: number;
+      }>;
+    };
+    const brn = quotesBody.quotes.find((q) => q.symbol === 'BRN=F');
+    const bz = quotesBody.quotes.find((q) => q.symbol === 'BZ=F');
+    expect(bz?.regularPrice).toBe(90.88);
+    expect(bz?.exchange).toBe('NYM');
+    expect(brn?.name).toBe("ICE Brent Crude (Feb'27)");
+    expect(brn?.exchange).toBe('ICE');
+    expect(brn?.regularPrice).toBe(93.0);
+    expect(brn?.regularChange).toBe(2.39);
+    expect(brn?.regularChangePercent).toBe(2.64);
+    expect(brn?.regularTime).toBe(Date.parse('2026-12-22T14:51:02.000Z'));
+    expect(brn?.previousClose).toBe(90.61);
+    expect(brn?.open).toBe(90.7);
+    expect(brn?.dayHigh).toBe(94.2);
+    expect(brn?.dayLow).toBe(90.12);
+    expect(brn?.volume).toBe(146_065);
+    expect(brn?.fiftyTwoWeekHigh).toBe(126.41);
+    expect(brn?.fiftyTwoWeekLow).toBe(59.4);
+
+    // 2. Standalone BRN=F request does not call Yahoo Finance at all
+    const yahooCountBefore = yahooUrls.length;
+    const brnOnlyRes = await handleWorkerRequest(
+      new Request('https://worker.test/api/quotes?symbols=BRN=F'),
+      { ALLOWED_ORIGINS: '*' },
+      mockFetch,
+    );
+    expect(brnOnlyRes.status).toBe(200);
+    expect(yahooUrls.length).toBe(yahooCountBefore);
+
+    // 3. BRN=F 1D chart trims >24h bars, downsamples to 5m, uses @LCO.1 previousClose, and appends newer live quote
+    const chart1dRes = await handleWorkerRequest(
+      new Request('https://worker.test/api/chart?symbol=BRN=F&range=1D'),
+      { ALLOWED_ORIGINS: '*' },
+      mockFetch,
+    );
+    expect(chart1dRes.status).toBe(200);
+    const chart1d = (await chart1dRes.json()) as {
+      symbol: string;
+      previousClose: number;
+      points: Array<{ timestamp: number; price: number }>;
+    };
+    expect(chart1d.symbol).toBe('BRN=F');
+    expect(chart1d.previousClose).toBe(90.61);
+    expect(chart1d.points.map((p) => p.price)).toEqual([90.8, 92.4, 92.91, 93.0]);
+
+    // 4. BRN=F 5D & YTD charts slice CNBC 1M bucket cleanly
+    const chart5dRes = await handleWorkerRequest(
+      new Request('https://worker.test/api/chart?symbol=BRN=F&range=5D'),
+      { ALLOWED_ORIGINS: '*' },
+      mockFetch,
+    );
+    expect(chart5dRes.status).toBe(200);
+    const chart5d = (await chart5dRes.json()) as { points: Array<{ price: number }> };
+    expect(chart5d.points.map((p) => p.price)).toEqual([83.17, 86.18, 89.66, 90.02, 90.61]);
+
+    const chartYtdRes = await handleWorkerRequest(
+      new Request('https://worker.test/api/chart?symbol=BRN=F&range=YTD'),
+      { ALLOWED_ORIGINS: '*' },
+      mockFetch,
+    );
+    expect(chartYtdRes.status).toBe(200);
+    const chartYtd = (await chartYtdRes.json()) as { points: Array<{ price: number }> };
+    expect(chartYtd.points[0]?.price).toBe(75.5);
+    expect(chartYtd.points[chartYtd.points.length - 1]?.price).toBe(90.61);
+
+    // 5. Worker /api/search surfaces BRN=F alongside Yahoo BZ=F for Brent queries
+    const searchRes = await handleWorkerRequest(
+      new Request('https://worker.test/api/search?q=brent'),
+      { ALLOWED_ORIGINS: '*' },
+      mockFetch,
+    );
+    expect(searchRes.status).toBe(200);
+    const searchBody = (await searchRes.json()) as { results: Array<{ symbol: string }> };
+    expect(searchBody.results.map((r) => r.symbol)).toEqual(['BRN=F', 'BZ=F']);
+    expect(cnbcUrls.length).toBeGreaterThanOrEqual(4);
+  });
 });

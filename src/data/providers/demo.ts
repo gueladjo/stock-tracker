@@ -467,6 +467,16 @@ const DEMO_SEEDS: Record<string, DemoSeed> = {
     fiftyTwoWeekHigh: 2_801.8,
     fiftyTwoWeekLow: 2_015.4,
   },
+  'BRN=F': {
+    previousClose: 74.48,
+    regularPrice: 73.82,
+    open: 74.52,
+    dayHigh: 75.04,
+    dayLow: 73.3,
+    volume: 312_400,
+    fiftyTwoWeekHigh: 91.85,
+    fiftyTwoWeekLow: 69.1,
+  },
   'BZ=F': {
     previousClose: 74.12,
     regularPrice: 73.45,

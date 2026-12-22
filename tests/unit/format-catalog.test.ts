@@ -121,7 +121,11 @@ describe('formatters and catalog', () => {
 
     const results = searchCatalog('meta');
     expect(results[0]?.symbol).toBe('META');
-    expect(searchCatalog('brent')[0]?.symbol).toBe('BZ=F');
+    expect(searchCatalog('brent').map((item) => item.symbol)).toEqual(['BRN=F', 'BZ=F']);
+    expect(searchCatalog('co1')[0]?.symbol).toBe('BRN=F');
+    expect(searchCatalog('lco')[0]?.symbol).toBe('BRN=F');
+    expect(searchCatalog('ukoil')[0]?.symbol).toBe('BRN=F');
+    expect(searchCatalog('bz=f')[0]?.symbol).toBe('BZ=F');
     expect(searchCatalog('vanguard 500')[0]?.symbol).toBe('VOO');
     expect(searchCatalog('nonexistent company')).toEqual([]);
     expect(getRelatedSymbols('META').slice(0, 4)).toEqual(['AMZN', 'MSFT', 'NVDA', 'AAPL']);

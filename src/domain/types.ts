@@ -21,6 +21,8 @@ export interface TradableInfo {
   assetClass: AssetClass;
   currency: string;
   supports24h: boolean;
+  /** Optional alternate ticker/benchmark names matched by local catalog search. */
+  aliases?: readonly string[];
   /** Optional curated related symbols for the Related tab. */
   related?: readonly string[];
 }

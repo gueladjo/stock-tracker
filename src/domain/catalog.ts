@@ -276,7 +276,17 @@ export const TRADABLES_CATALOG: readonly TradableInfo[] = [
     assetClass: 'commodity',
     currency: 'USD',
     supports24h: true,
-    related: ['GLD', 'SI=F', 'BZ=F', 'CL=F', 'BTC-USD', 'EURUSD=X'],
+    related: ['GLD', 'SI=F', 'BRN=F', 'BZ=F', 'CL=F', 'BTC-USD'],
+  },
+  {
+    symbol: 'BRN=F',
+    name: 'ICE Brent Crude Oil Futures',
+    exchange: 'ICE',
+    assetClass: 'commodity',
+    currency: 'USD',
+    supports24h: true,
+    aliases: ['BRENT', 'CO1', 'LCO', 'UKOIL', 'ICE BRENT', 'OILPRICE'],
+    related: ['BZ=F', 'CL=F', 'GC=F', 'SI=F', 'EURUSD=X', 'SPY'],
   },
   {
     symbol: 'BZ=F',
@@ -285,7 +295,7 @@ export const TRADABLES_CATALOG: readonly TradableInfo[] = [
     assetClass: 'commodity',
     currency: 'USD',
     supports24h: true,
-    related: ['CL=F', 'GC=F', 'SI=F', 'EURUSD=X', 'SPY'],
+    related: ['BRN=F', 'CL=F', 'GC=F', 'SI=F', 'EURUSD=X', 'SPY'],
   },
   {
     symbol: 'CL=F',
@@ -294,7 +304,7 @@ export const TRADABLES_CATALOG: readonly TradableInfo[] = [
     assetClass: 'commodity',
     currency: 'USD',
     supports24h: true,
-    related: ['BZ=F', 'GC=F', 'SI=F', 'SPY', 'USDJPY=X'],
+    related: ['BRN=F', 'BZ=F', 'GC=F', 'SI=F', 'SPY', 'USDJPY=X'],
   },
   {
     symbol: 'SI=F',
@@ -333,6 +343,7 @@ export const DEFAULT_WATCHLIST_SYMBOLS: readonly string[] = [
   'AMZN',
   'SPY',
   'BTC-USD',
+  'BRN=F',
   'BZ=F',
   'GC=F',
 ];
@@ -421,15 +432,19 @@ export function searchCatalog(query: string, limit = 12): TradableInfo[] {
     const sym = item.symbol.toUpperCase();
     const name = item.name.toUpperCase();
     const exch = item.exchange.toUpperCase();
+    const aliases = (item.aliases ?? []).map((alias) => alias.toUpperCase());
     let score = 0;
     if (sym === q) score = 100;
     else if (sym.startsWith(q)) score = 80;
+    else if (aliases.some((alias) => alias === q)) score = 70;
     else if (sym.includes(q)) score = 60;
     else if (name.startsWith(q)) score = 50;
+    else if (aliases.some((alias) => alias.startsWith(q))) score = 45;
     else if (name.includes(q)) score = 35;
+    else if (aliases.some((alias) => alias.includes(q))) score = 30;
     else if (exch.includes(q)) score = 15;
     else if (tokens.length > 1) {
-      const haystack = `${sym} ${name} ${exch}`;
+      const haystack = `${sym} ${name} ${exch} ${aliases.join(' ')}`;
       if (tokens.every((token) => haystack.includes(token))) {
         score = 25;
       }

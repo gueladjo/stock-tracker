@@ -59,9 +59,9 @@ Implemented in `src/data/providers/demo.ts`.
 
 - Fixed reference clock `DEMO_NOW_MS = 2026-12-18T04:20:00Z` (Thursday Dec 17, 2026, 11:20 PM EST —
   inside the live US 23/5 Overnight Blue Ocean session).
-- Provides curated realistic data for 35 catalog tradables (including `META`, `NVDA`, `AAPL`, `MSFT`,
-  `AMZN`, `SPY`, `BTC-USD`, `BZ=F`, `GC=F`, `EURUSD=X`, `^GSPC`) and deterministic FNV-1a / xorshift
-  synthesis for any arbitrary custom ticker.
+- Provides curated realistic data for 36 catalog tradables (including `META`, `NVDA`, `AAPL`, `MSFT`,
+  `AMZN`, `SPY`, `BTC-USD`, `BRN=F`, `BZ=F`, `GC=F`, `EURUSD=X`, `^GSPC`) and deterministic FNV-1a /
+  xorshift synthesis for any arbitrary custom ticker.
 - Makes **zero network requests**.
 
 ### 2. `browser-direct` (Live 24/7 Crypto + Demo Fallback)
@@ -113,7 +113,10 @@ Massive/Polygon, and Twelve Data REST endpoints) blocks direct browser requests 
    `overnightMarketChangePercent`, `overnightMarketTime`, `preMarket*`, `postMarket*`,
    `regularMarket*`, and key quote stats (`marketCap`, ETF `netAssets`, `trailingPE`,
    `averageDailyVolume3Month`/`averageDailyVolume10Day`, `dividendYield`/`trailingAnnualDividendYield`,
-   and `lastDividendValue`/`dividendRate`/`trailingAnnualDividendRate` for quarterly dividends). If
+   and `lastDividendValue`/`dividendRate`/`trailingAnnualDividendRate` for quarterly dividends). Native
+   ICE Futures Europe front-month Brent Crude (`BRN=F`) is routed directly to CNBC's public `@LCO.1`
+   quote feed in parallel so it tracks the ICE Brent front-month contract quoted by trackers like
+   OilPrice.com, while Yahoo's NYMEX cash-settled `BZ=F` remains unchanged on Yahoo Finance. If
    `v7` auth fails or is throttled, it falls back automatically to
    `query1.finance.yahoo.com/v8/finance/chart/{symbol}?range=1d&interval=5m&includePrePost=true`,
    deriving `open` from the first regular-session chart bar (falling back to the standalone DST-aware
@@ -128,8 +131,10 @@ Massive/Polygon, and Twelve Data REST endpoints) blocks direct browser requests 
    or rate limits return HTTP `502` (`code: 'UPSTREAM_ERROR'`). The browser client chunks `/api/quotes`
    requests into batches of at most 40 symbols and collects batch outcomes independently so one failed
    batch never discards successful quotes from other batches.
-2. **Charts**: Queries `v8/finance/chart/{symbol}` with `includePrePost=true` on `1D`/`5D`. On `1D`
-   equity/ETF charts, verified `16:00` ET regular closing prints are tagged `session: 'regular'` (and
+2. **Charts**: Queries `v8/finance/chart/{symbol}` with `includePrePost=true` on `1D`/`5D` (and
+   CNBC's Harmony `@LCO.1` chart buckets for `BRN=F`, slicing/downsampling `1D`, `1M`, `5Y`, and
+   `ALL` across `1D`–`MAX` and aligning `1D` `previousClose` from the parallel `@LCO.1` quote). On
+   `1D` equity/ETF charts, verified `16:00` ET regular closing prints are tagged `session: 'regular'` (and
    also preserved via quote metadata during alignment) so `Regular Only` retains the closing print; if
    remaining request budget permits and the quote endpoint reports a newer `overnightPrice` timestamp
    than the last chart bar, that overnight tick is appended to the series, and `computeSessionBands()`

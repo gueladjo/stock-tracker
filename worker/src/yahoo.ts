@@ -397,7 +397,7 @@ async function getYahooAuth(
 
 export interface YahooQuotesOutcome {
   quotes: NormalizedWorkerQuote[];
-  quoteSource?: 'v7' | 'v8';
+  quoteSource?: 'v7' | 'v8' | 'cnbc';
   upstreamError?: string;
   notFound?: boolean;
 }
@@ -497,6 +497,318 @@ function parsePositiveStringNumber(v: unknown): number | undefined {
   if (!cleaned) return undefined;
   const parsed = Number(cleaned);
   return positiveNum(parsed);
+}
+
+function parseSignedStringNumber(v: unknown): number | undefined {
+  if (typeof v === 'number') return num(v);
+  if (typeof v !== 'string') return undefined;
+  const cleaned = v.replace(/[$,%\s,+]/g, '').trim();
+  if (!cleaned) return undefined;
+  const parsed = Number(cleaned);
+  return num(parsed);
+}
+
+function parseCnbcTimestampMs(lastTime: unknown, lastTimeMsec?: unknown): number | undefined {
+  if (typeof lastTimeMsec === 'number' && Number.isFinite(lastTimeMsec) && lastTimeMsec > 1e12) {
+    return lastTimeMsec;
+  }
+  if (typeof lastTimeMsec === 'string' && lastTimeMsec.trim()) {
+    const parsedMsec = Number(lastTimeMsec.trim());
+    if (Number.isFinite(parsedMsec) && parsedMsec > 1e12) return parsedMsec;
+  }
+  if (typeof lastTime !== 'string' || !lastTime.trim()) return undefined;
+  const normalized = lastTime.trim().replace(/([+-]\d{2})(\d{2})$/, '$1:$2');
+  const parsed = Date.parse(normalized);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+interface CnbcDirectSymbolSpec {
+  symbol: string;
+  cnbcSymbol: string;
+  defaultName: string;
+  exchange: string;
+  assetClass: WorkerAssetClass;
+  currency: string;
+  supports24h: boolean;
+  searchKeywords: readonly string[];
+}
+
+/**
+ * Benchmarks sourced directly from CNBC's public quote & Harmony chart services because Yahoo
+ * Finance lacks a native continuous contract for them (e.g., native ICE Futures Europe front-month
+ * Brent Crude `@LCO.1`, kept distinct from Yahoo's NYMEX cash-settled `BZ=F`).
+ */
+const CNBC_DIRECT_SYMBOLS: Record<string, CnbcDirectSymbolSpec> = {
+  'BRN=F': {
+    symbol: 'BRN=F',
+    cnbcSymbol: '@LCO.1',
+    defaultName: 'ICE Brent Crude Oil Futures',
+    exchange: 'ICE',
+    assetClass: 'commodity',
+    currency: 'USD',
+    supports24h: true,
+    searchKeywords: ['BRN=F', 'BRN', 'BRENT', 'ICE BRENT', 'CO1', 'LCO', 'UKOIL', 'OILPRICE', 'OIL'],
+  },
+};
+
+function matchCnbcDirectSearch(query: string): NormalizedSearchItem[] {
+  const q = query.trim().toUpperCase();
+  if (!q) return [];
+  const out: NormalizedSearchItem[] = [];
+  for (const spec of Object.values(CNBC_DIRECT_SYMBOLS)) {
+    const matched =
+      spec.symbol.includes(q) ||
+      spec.defaultName.toUpperCase().includes(q) ||
+      spec.searchKeywords.some((kw) => kw === q || kw.startsWith(q) || (q.length >= 3 && kw.includes(q)));
+    if (matched) {
+      out.push({
+        symbol: spec.symbol,
+        name: spec.defaultName,
+        exchange: spec.exchange,
+        assetClass: spec.assetClass,
+        currency: spec.currency,
+        supports24h: spec.supports24h,
+      });
+    }
+  }
+  return out;
+}
+
+function normalizeCnbcDirectQuoteRecord(
+  item: Record<string, unknown>,
+  spec: CnbcDirectSymbolSpec,
+): NormalizedWorkerQuote | null {
+  if (item.code !== 0 && item.code !== '0') return null;
+  const regularPrice = parsePositiveStringNumber(item.last);
+  if (regularPrice === undefined) return null;
+
+  const previousClose =
+    parsePositiveStringNumber(item.previous_day_closing) ??
+    parsePositiveStringNumber(item.settlePrice) ??
+    regularPrice;
+
+  return {
+    symbol: spec.symbol,
+    name: (typeof item.name === 'string' && item.name.trim()) || spec.defaultName,
+    exchange: spec.exchange,
+    currency:
+      typeof item.currencyCode === 'string' && item.currencyCode.trim()
+        ? item.currencyCode.trim().toUpperCase()
+        : spec.currency,
+    assetClass: spec.assetClass,
+    supports24h: spec.supports24h,
+    regularPrice,
+    regularChange: parseSignedStringNumber(item.change),
+    regularChangePercent: parseSignedStringNumber(item.change_pct),
+    regularTime: parseCnbcTimestampMs(item.last_time, item.last_time_msec),
+    previousClose,
+    open: parsePositiveStringNumber(item.open),
+    dayHigh: parsePositiveStringNumber(item.high),
+    dayLow: parsePositiveStringNumber(item.low),
+    volume: parseCompactStat(item.volume),
+    fiftyTwoWeekHigh: parsePositiveStringNumber(item.yrhiprice),
+    fiftyTwoWeekLow: parsePositiveStringNumber(item.yrloprice),
+  };
+}
+
+async function fetchCnbcDirectQuotes(
+  specs: readonly CnbcDirectSymbolSpec[],
+  fetchFn: typeof fetch,
+  timeoutMs = YAHOO_DATA_TIMEOUT_MS,
+): Promise<{ quotes: NormalizedWorkerQuote[]; error?: string }> {
+  if (specs.length === 0) return { quotes: [] };
+  const cnbcToSpec = new Map<string, CnbcDirectSymbolSpec>();
+  const cnbcSymbols: string[] = [];
+  for (const spec of specs) {
+    const key = spec.cnbcSymbol.toUpperCase();
+    if (!cnbcToSpec.has(key)) {
+      cnbcToSpec.set(key, spec);
+      cnbcSymbols.push(spec.cnbcSymbol);
+    }
+  }
+  const url = `https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols=${encodeURIComponent(cnbcSymbols.join('|'))}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json&events=1`;
+  try {
+    return await withTimeout(timeoutMs, async (signal) => {
+      const res = await fetchFn(url, { headers: YAHOO_JSON_HEADERS, signal });
+      if (!res.ok) {
+        return { quotes: [], error: `CNBC quote endpoint returned HTTP ${res.status}` };
+      }
+      const parsed = await parseJsonBody<{
+        FormattedQuoteResult?: {
+          FormattedQuote?: Record<string, unknown> | Record<string, unknown>[];
+        };
+      }>(res, 'CNBC quote endpoint', signal);
+      if (!parsed.ok) {
+        return { quotes: [], error: parsed.error };
+      }
+      const rawItems = parsed.data.FormattedQuoteResult?.FormattedQuote;
+      const items = Array.isArray(rawItems) ? rawItems : rawItems ? [rawItems] : [];
+      const quotes: NormalizedWorkerQuote[] = [];
+      for (const item of items) {
+        if (!item || typeof item !== 'object') continue;
+        const cnbcSym = typeof item.symbol === 'string' ? item.symbol.trim().toUpperCase() : '';
+        const spec = cnbcToSpec.get(cnbcSym);
+        if (!spec) continue;
+        const normalized = normalizeCnbcDirectQuoteRecord(item, spec);
+        if (normalized) quotes.push(normalized);
+      }
+      if (quotes.length === 0) {
+        return { quotes: [], error: 'CNBC quote endpoint returned no quote data' };
+      }
+      return { quotes };
+    });
+  } catch (err) {
+    return { quotes: [], error: err instanceof Error ? err.message : 'CNBC quote request failed' };
+  }
+}
+
+const CNBC_CHART_BUCKET: Record<WorkerChartRange, '1D' | '1M' | '5Y' | 'ALL'> = {
+  '1D': '1D',
+  '5D': '1M',
+  '1M': '1M',
+  '6M': '1M',
+  YTD: '1M',
+  '1Y': '1M',
+  '5Y': '5Y',
+  MAX: 'ALL',
+};
+
+function downsamplePoints(
+  points: { timestamp: number; price: number; volume?: number }[],
+  minStepMs: number,
+): { timestamp: number; price: number; volume?: number }[] {
+  if (points.length <= 2) return points;
+  const out = [points[0]!];
+  let lastTs = points[0]!.timestamp;
+  for (let i = 1; i < points.length - 1; i++) {
+    const pt = points[i]!;
+    if (pt.timestamp - lastTs >= minStepMs) {
+      out.push(pt);
+      lastTs = pt.timestamp;
+    }
+  }
+  const finalPt = points[points.length - 1]!;
+  if (out[out.length - 1]!.timestamp !== finalPt.timestamp) {
+    out.push(finalPt);
+  }
+  return out;
+}
+
+async function fetchCnbcDirectChart(
+  spec: CnbcDirectSymbolSpec,
+  range: WorkerChartRange,
+  fetchFn: typeof fetch,
+  budget: RequestBudget,
+): Promise<YahooChartOutcome> {
+  const bucket = CNBC_CHART_BUCKET[range] ?? '1D';
+  const url = `https://ts-api.cnbc.com/harmony/app/charts/${bucket}.json?symbol=${encodeURIComponent(spec.cnbcSymbol)}`;
+
+  type CnbcChartBody = {
+    barData?: {
+      priceBars?: Array<{
+        close?: unknown;
+        tradeTimeinMills?: unknown;
+        volume?: unknown;
+      }>;
+    };
+  };
+
+  const chartTimeout = budget.cap(YAHOO_DATA_TIMEOUT_MS);
+  const quoteTimeout = range === '1D' ? budget.cap(CNBC_ENRICH_TIMEOUT_MS) : 0;
+
+  const chartPromise: Promise<{ ok: true; body: CnbcChartBody } | { ok: false; error: string }> = withTimeout(
+    chartTimeout,
+    async (signal) => {
+      const res = await fetchFn(url, { headers: YAHOO_JSON_HEADERS, signal });
+      if (!res.ok) {
+        return { ok: false as const, error: `CNBC chart returned HTTP ${res.status}` };
+      }
+      const parsed = await parseJsonBody<CnbcChartBody>(res, 'CNBC chart', signal);
+      if (!parsed.ok) {
+        return { ok: false as const, error: parsed.error };
+      }
+      return { ok: true as const, body: parsed.data };
+    },
+  ).catch((err) => ({
+    ok: false as const,
+    error: err instanceof Error ? err.message : 'CNBC chart network error',
+  }));
+
+  const quotePromise =
+    quoteTimeout >= 200
+      ? fetchCnbcDirectQuotes([spec], fetchFn, quoteTimeout).catch(() => ({ quotes: [] }))
+      : Promise.resolve({ quotes: [] as NormalizedWorkerQuote[] });
+
+  const [fetched, quoteRes] = await Promise.all([chartPromise, quotePromise]);
+  if (!fetched.ok) {
+    return { chart: null, upstreamError: fetched.error };
+  }
+
+  const rawBars = fetched.body.barData?.priceBars ?? [];
+  const deduped = new Map<number, { timestamp: number; price: number; volume?: number }>();
+  for (const bar of rawBars) {
+    const ts = toMs(bar.tradeTimeinMills);
+    const price = parsePositiveStringNumber(bar.close);
+    if (ts === undefined || price === undefined) continue;
+    const volume = parseCompactStat(bar.volume);
+    deduped.set(ts, { timestamp: ts, price, ...(volume !== undefined ? { volume } : {}) });
+  }
+
+  const sorted = [...deduped.values()].sort((a, b) => a.timestamp - b.timestamp);
+  if (sorted.length === 0) {
+    return { chart: null, upstreamError: `No CNBC chart bars returned for ${spec.symbol}` };
+  }
+
+  const latestTs = sorted[sorted.length - 1]!.timestamp;
+  let points = sorted;
+
+  if (range === '1D') {
+    const cutoff = latestTs - 24 * 3600_000;
+    const recent = sorted.filter((pt) => pt.timestamp >= cutoff);
+    points = downsamplePoints(recent.length >= 2 ? recent : sorted, 5 * 60_000);
+  } else if (range === '5D') {
+    const cutoff = latestTs - 7 * 86_400_000;
+    const recent = sorted.filter((pt) => pt.timestamp >= cutoff);
+    points = recent.length >= 5 ? recent : sorted.slice(-Math.min(5, sorted.length));
+  } else if (range === '1M') {
+    const cutoff = latestTs - 31 * 86_400_000;
+    const recent = sorted.filter((pt) => pt.timestamp >= cutoff);
+    points = recent.length >= 2 ? recent : sorted;
+  } else if (range === '6M') {
+    const cutoff = latestTs - 183 * 86_400_000;
+    const recent = sorted.filter((pt) => pt.timestamp >= cutoff);
+    points = recent.length >= 2 ? recent : sorted;
+  } else if (range === 'YTD') {
+    const startOfYear = Date.UTC(new Date(latestTs).getUTCFullYear(), 0, 1);
+    const ytd = sorted.filter((pt) => pt.timestamp >= startOfYear);
+    points = ytd.length >= 2 ? ytd : sorted;
+  } else if (range === '5Y') {
+    const cutoff = latestTs - 5 * 365 * 86_400_000;
+    const recent = sorted.filter((pt) => pt.timestamp >= cutoff);
+    points = recent.length >= 2 ? recent : sorted;
+  }
+
+  const liveQuote = quoteRes.quotes[0];
+  if (
+    range === '1D' &&
+    liveQuote?.regularTime &&
+    liveQuote.regularTime > points[points.length - 1]!.timestamp
+  ) {
+    points = [...points, { timestamp: liveQuote.regularTime, price: liveQuote.regularPrice }];
+  }
+
+  const previousClose = range === '1D' ? (liveQuote?.previousClose ?? points[0]!.price) : points[0]!.price;
+
+  return {
+    chart: {
+      symbol: spec.symbol,
+      range,
+      currency: liveQuote?.currency ?? spec.currency,
+      previousClose,
+      assetClass: spec.assetClass,
+      points,
+    },
+  };
 }
 
 function parseCompactStat(v: unknown): number | undefined {
@@ -851,66 +1163,105 @@ export async function fetchYahooQuotes(
   if (unique.length === 0) return { quotes: [] };
 
   const budget = new RequestBudget(budgetMs);
-  const v8ReserveMs = Math.min(V8_FALLBACK_RESERVE_MS, Math.floor(budgetMs * 0.45));
-
-  let lastError: string | undefined;
-  let auth = await getYahooAuth(fetchFn, nowMs, budget, v8ReserveMs);
-  if (auth) {
-    let v7 = await fetchYahooV7Batch(unique, auth, fetchFn, nowMs, budget, v8ReserveMs);
-    if (v7.authRejected && auth.cached && budget.remaining() - v8ReserveMs >= 400) {
-      auth = await getYahooAuth(fetchFn, nowMs, budget, v8ReserveMs);
-      if (auth) {
-        v7 = await fetchYahooV7Batch(unique, auth, fetchFn, nowMs, budget, v8ReserveMs);
-      }
-    }
-    if (v7.quotes && v7.quotes.length > 0) {
-      return { quotes: v7.quotes, quoteSource: 'v7' };
-    }
-    lastError = v7.error;
+  const cnbcDirectSpecs: CnbcDirectSymbolSpec[] = [];
+  const yahooSymbols: string[] = [];
+  for (const sym of unique) {
+    const direct = CNBC_DIRECT_SYMBOLS[sym];
+    if (direct) cnbcDirectSpecs.push(direct);
+    else yahooSymbols.push(sym);
   }
 
-  const v8Timeout = budget.cap(YAHOO_DATA_TIMEOUT_MS);
-  const cnbcTimeout =
-    enrichFundamentals && budget.remaining() >= 1_200 ? budget.cap(CNBC_ENRICH_TIMEOUT_MS, 300) : 0;
-
-  const [settled, cnbcExtras] = await Promise.all([
-    Promise.all(unique.map((sym) => fetchQuoteFromChartFallback(sym, fetchFn, nowMs, v8Timeout))),
-    cnbcTimeout >= 200
-      ? fetchCnbcFundamentals(unique, fetchFn, cnbcTimeout)
-      : Promise.resolve({} as Record<string, FundamentalStats>),
-  ]);
-
-  const quotes = settled
-    .map((r) => r.quote)
-    .filter((item): item is NormalizedWorkerQuote => item !== null)
-    .map((quote) => {
-      if (quote.assetClass !== 'equity' && quote.assetClass !== 'etf') return quote;
-      const extra = cnbcExtras[quote.symbol];
-      if (!extra) return quote;
+  if (yahooSymbols.length === 0) {
+    const cnbcRes = await fetchCnbcDirectQuotes(cnbcDirectSpecs, fetchFn, budget.cap(YAHOO_DATA_TIMEOUT_MS));
+    if (cnbcRes.quotes.length === 0) {
       return {
-        ...quote,
-        open: quote.open ?? extra.open,
-        marketCap: quote.marketCap ?? extra.marketCap,
-        peRatio: quote.peRatio ?? extra.peRatio,
-        avgVolume: quote.avgVolume ?? extra.avgVolume,
-        dividendYield: quote.dividendYield ?? extra.dividendYield,
-        quarterlyDividend: quote.quarterlyDividend ?? extra.quarterlyDividend,
+        quotes: [],
+        upstreamError: cnbcRes.error ?? 'CNBC returned no quote data',
       };
-    });
+    }
+    return { quotes: cnbcRes.quotes, quoteSource: 'cnbc' };
+  }
 
-  const firstFallbackError = settled.find((r) => r.error)?.error;
-  const allNotFound = settled.length > 0 && settled.every((r) => r.notFound === true);
+  const cnbcDirectPromise: Promise<{ quotes: NormalizedWorkerQuote[]; error?: string }> =
+    cnbcDirectSpecs.length > 0
+      ? fetchCnbcDirectQuotes(cnbcDirectSpecs, fetchFn, budget.cap(YAHOO_DATA_TIMEOUT_MS))
+      : Promise.resolve({ quotes: [] });
 
-  if (quotes.length === 0) {
-    if (allNotFound) {
+  const yahooPromise = (async (): Promise<YahooQuotesOutcome> => {
+    const v8ReserveMs = Math.min(V8_FALLBACK_RESERVE_MS, Math.floor(budgetMs * 0.45));
+
+    let lastError: string | undefined;
+    let auth = await getYahooAuth(fetchFn, nowMs, budget, v8ReserveMs);
+    if (auth) {
+      let v7 = await fetchYahooV7Batch(yahooSymbols, auth, fetchFn, nowMs, budget, v8ReserveMs);
+      if (v7.authRejected && auth.cached && budget.remaining() - v8ReserveMs >= 400) {
+        auth = await getYahooAuth(fetchFn, nowMs, budget, v8ReserveMs);
+        if (auth) {
+          v7 = await fetchYahooV7Batch(yahooSymbols, auth, fetchFn, nowMs, budget, v8ReserveMs);
+        }
+      }
+      if (v7.quotes && v7.quotes.length > 0) {
+        return { quotes: v7.quotes, quoteSource: 'v7' };
+      }
+      lastError = v7.error;
+    }
+
+    const v8Timeout = budget.cap(YAHOO_DATA_TIMEOUT_MS);
+    const cnbcTimeout =
+      enrichFundamentals && budget.remaining() >= 1_200 ? budget.cap(CNBC_ENRICH_TIMEOUT_MS, 300) : 0;
+
+    const [settled, cnbcExtras] = await Promise.all([
+      Promise.all(yahooSymbols.map((sym) => fetchQuoteFromChartFallback(sym, fetchFn, nowMs, v8Timeout))),
+      cnbcTimeout >= 200
+        ? fetchCnbcFundamentals(yahooSymbols, fetchFn, cnbcTimeout)
+        : Promise.resolve({} as Record<string, FundamentalStats>),
+    ]);
+
+    const quotes = settled
+      .map((r) => r.quote)
+      .filter((item): item is NormalizedWorkerQuote => item !== null)
+      .map((quote) => {
+        if (quote.assetClass !== 'equity' && quote.assetClass !== 'etf') return quote;
+        const extra = cnbcExtras[quote.symbol];
+        if (!extra) return quote;
+        return {
+          ...quote,
+          open: quote.open ?? extra.open,
+          marketCap: quote.marketCap ?? extra.marketCap,
+          peRatio: quote.peRatio ?? extra.peRatio,
+          avgVolume: quote.avgVolume ?? extra.avgVolume,
+          dividendYield: quote.dividendYield ?? extra.dividendYield,
+          quarterlyDividend: quote.quarterlyDividend ?? extra.quarterlyDividend,
+        };
+      });
+
+    const firstFallbackError = settled.find((r) => r.error)?.error;
+    const allNotFound = settled.length > 0 && settled.every((r) => r.notFound === true);
+
+    if (quotes.length === 0) {
+      if (allNotFound) {
+        return { quotes: [], notFound: true };
+      }
+      return {
+        quotes: [],
+        upstreamError: firstFallbackError ?? lastError ?? 'Yahoo Finance returned no quote data',
+      };
+    }
+    return { quotes, quoteSource: 'v8' };
+  })();
+
+  const [yahooRes, cnbcRes] = await Promise.all([yahooPromise, cnbcDirectPromise]);
+  const combined = [...yahooRes.quotes, ...cnbcRes.quotes];
+  if (combined.length === 0) {
+    if (yahooRes.notFound && cnbcDirectSpecs.length === 0) {
       return { quotes: [], notFound: true };
     }
     return {
       quotes: [],
-      upstreamError: firstFallbackError ?? lastError ?? 'Yahoo Finance returned no quote data',
+      upstreamError: yahooRes.upstreamError ?? cnbcRes.error ?? 'Upstream quote providers returned no data',
     };
   }
-  return { quotes, quoteSource: 'v8' };
+  return { quotes: combined, quoteSource: yahooRes.quoteSource ?? 'cnbc' };
 }
 
 const YAHOO_RANGE_PARAMS: Record<WorkerChartRange, { range: string; interval: string; prePost: boolean }> = {
@@ -932,9 +1283,14 @@ export async function fetchYahooChart(
   options: { budgetMs?: number } = {},
 ): Promise<YahooChartOutcome> {
   const sym = symbol.trim().toUpperCase();
+  const budget = new RequestBudget(options.budgetMs ?? WORKER_REQUEST_BUDGET_MS);
+  const directSpec = CNBC_DIRECT_SYMBOLS[sym];
+  if (directSpec) {
+    return fetchCnbcDirectChart(directSpec, range, fetchFn, budget);
+  }
+
   const cfg = YAHOO_RANGE_PARAMS[range] ?? YAHOO_RANGE_PARAMS['1D'];
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=${cfg.range}&interval=${cfg.interval}&includePrePost=${cfg.prePost}`;
-  const budget = new RequestBudget(options.budgetMs ?? WORKER_REQUEST_BUDGET_MS);
 
   type ChartBody = {
     chart?: {
@@ -1117,11 +1473,13 @@ export async function fetchYahooSearch(
   const items = body.quotes ?? [];
   const allowedTypes = new Set(['EQUITY', 'ETF', 'CRYPTOCURRENCY', 'INDEX', 'CURRENCY', 'FUTURE']);
 
-  const out: NormalizedSearchItem[] = [];
+  const out: NormalizedSearchItem[] = matchCnbcDirectSearch(q);
+  const seen = new Set(out.map((item) => item.symbol));
   for (const item of items) {
     const sym = typeof item.symbol === 'string' ? item.symbol.trim().toUpperCase() : '';
     const qt = typeof item.quoteType === 'string' ? item.quoteType.toUpperCase() : '';
-    if (!sym || (qt && !allowedTypes.has(qt))) continue;
+    if (!sym || seen.has(sym) || (qt && !allowedTypes.has(qt))) continue;
+    seen.add(sym);
     const assetClass = mapYahooAssetClass(qt, sym);
     out.push({
       symbol: sym,
