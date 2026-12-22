@@ -228,11 +228,13 @@ export function HeroQuote({
           />
           {sessionDisplayLabel(quote.activeSession, quote.assetClass)}
         </span>
-        <span className="hero__venue">{quote.venueLabel}</span>
-        <span className="dot-sep" aria-hidden="true">
-          ·
+        <span className="hero__meta-group">
+          <span className="hero__venue">{quote.venueLabel}</span>
+          <span className="dot-sep" aria-hidden="true">
+            ·
+          </span>
+          <time className="hero__time">{formatTimestamp(quote.liveTimestamp, timezoneMode)}</time>
         </span>
-        <time className="hero__time">{formatTimestamp(quote.liveTimestamp, timezoneMode)}</time>
         {quote.source === 'demo' && <span className="source-tag source-tag--demo">Sample data</span>}
         {quote.source === 'kraken' && <span className="source-tag source-tag--live">Kraken Live</span>}
         {quote.source === 'worker' && <span className="source-tag source-tag--live">Live Feed</span>}
@@ -243,19 +245,25 @@ export function HeroQuote({
         <div className="session-strip" aria-label="Session price breakdown">
           <div className="session-chip">
             <span className="session-chip__label">Regular close</span>
-            <span className="session-chip__val">
-              {formatPrice(quote.regularPrice, quote.assetClass)} {quote.currency}
-            </span>
-            <span className={`session-chip__delta ${regUp ? 'text-up' : 'text-down'}`}>
-              {formatSignedChange(quote.regularChange, quote.assetClass, quote.regularPrice)} (
-              {formatPercent(quote.regularChangePercent, { signed: true })})
+            <span className="session-chip__vals">
+              <span className="session-chip__val">
+                {formatPrice(quote.regularPrice, quote.assetClass)} {quote.currency}
+              </span>
+              <span className={`session-chip__delta ${regUp ? 'text-up' : 'text-down'}`}>
+                {formatSignedChange(quote.regularChange, quote.assetClass, quote.regularPrice)} (
+                {formatPercent(quote.regularChangePercent, { signed: true })})
+              </span>
             </span>
           </div>
 
           {quote.preMarketPrice !== undefined && (
             <div className="session-chip">
               <span className="session-chip__label">Pre-market</span>
-              <span className="session-chip__val">{formatPrice(quote.preMarketPrice, quote.assetClass)}</span>
+              <span className="session-chip__vals">
+                <span className="session-chip__val">
+                  {formatPrice(quote.preMarketPrice, quote.assetClass)}
+                </span>
+              </span>
             </div>
           )}
 
@@ -265,16 +273,18 @@ export function HeroQuote({
               title={`After-hours delta vs regular close (${formatPrice(quote.regularPrice, quote.assetClass)})`}
             >
               <span className="session-chip__label">After-hours</span>
-              <span className="session-chip__val">
-                {formatPrice(quote.postMarketPrice, quote.assetClass)}
-              </span>
-              {quote.postMarketChangePercent !== undefined && (
-                <span
-                  className={`session-chip__delta ${quote.postMarketChangePercent >= 0 ? 'text-up' : 'text-down'}`}
-                >
-                  {formatPercent(quote.postMarketChangePercent, { signed: true })}
+              <span className="session-chip__vals">
+                <span className="session-chip__val">
+                  {formatPrice(quote.postMarketPrice, quote.assetClass)}
                 </span>
-              )}
+                {quote.postMarketChangePercent !== undefined && (
+                  <span
+                    className={`session-chip__delta ${quote.postMarketChangePercent >= 0 ? 'text-up' : 'text-down'}`}
+                  >
+                    {formatPercent(quote.postMarketChangePercent, { signed: true })}
+                  </span>
+                )}
+              </span>
             </div>
           )}
 
@@ -284,14 +294,18 @@ export function HeroQuote({
               title={`Overnight delta vs regular close (${formatPrice(quote.regularPrice, quote.assetClass)})`}
             >
               <span className="session-chip__label">Overnight 23/5</span>
-              <span className="session-chip__val">{formatPrice(quote.overnightPrice, quote.assetClass)}</span>
-              {quote.overnightChangePercent !== undefined && (
-                <span
-                  className={`session-chip__delta ${quote.overnightChangePercent >= 0 ? 'text-up' : 'text-down'}`}
-                >
-                  {formatPercent(quote.overnightChangePercent, { signed: true })}
+              <span className="session-chip__vals">
+                <span className="session-chip__val">
+                  {formatPrice(quote.overnightPrice, quote.assetClass)}
                 </span>
-              )}
+                {quote.overnightChangePercent !== undefined && (
+                  <span
+                    className={`session-chip__delta ${quote.overnightChangePercent >= 0 ? 'text-up' : 'text-down'}`}
+                  >
+                    {formatPercent(quote.overnightChangePercent, { signed: true })}
+                  </span>
+                )}
+              </span>
             </div>
           )}
         </div>

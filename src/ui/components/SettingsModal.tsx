@@ -11,6 +11,7 @@ import type {
 } from '@/domain/types';
 import { backupFilename, downloadTextFile, parseBackupJson, serializeBackup } from '@/storage/backup';
 import { sanitizeWorkerUrl } from '@/storage/store';
+import { CloseIcon } from './Icons';
 
 interface SettingsModalProps {
   open: boolean;
@@ -381,6 +382,7 @@ function SettingsModalDialog({
         tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
       >
+        <div className="modal-sheet__grabber" aria-hidden="true" />
         <div className="modal-sheet__header">
           <h2 id="settings-title">Settings &amp; Data Source</h2>
           <button
@@ -390,7 +392,7 @@ function SettingsModalDialog({
             aria-label="Close settings"
             onClick={onClose}
           >
-            ×
+            <CloseIcon size={18} />
           </button>
         </div>
 
@@ -448,20 +450,26 @@ function SettingsModalDialog({
                   type="url"
                   className="text-input"
                   placeholder="https://stock-tracker-24h-proxy.your-subdomain.workers.dev"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
                   value={workerDraft}
                   onChange={(e) => setWorkerDraft(e.target.value)}
                 />
-                <button type="button" className="secondary-btn" onClick={handleSaveWorker}>
-                  Save
-                </button>
-                <button
-                  type="button"
-                  className="secondary-btn"
-                  disabled={testing}
-                  onClick={() => void handleTestWorker()}
-                >
-                  {testing ? 'Testing…' : 'Test'}
-                </button>
+                <div className="inline-row__actions">
+                  <button type="button" className="secondary-btn" onClick={handleSaveWorker}>
+                    Save
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary-btn"
+                    disabled={testing}
+                    onClick={() => void handleTestWorker()}
+                  >
+                    {testing ? 'Testing…' : 'Test'}
+                  </button>
+                </div>
               </div>
               <p className="field-hint">
                 Deploy the included free proxy: <code>cd worker &amp;&amp; npx wrangler deploy</code>. If you

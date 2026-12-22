@@ -1272,4 +1272,118 @@ test.describe('StockTracker 24h production build', () => {
 
     expect(pageErrors).toEqual([]);
   });
+
+  test('keeps mobile views free of horizontal overflow, prevents iOS auto-zoom font sizes, and keeps Follow controls inside the viewport', async ({
+    page,
+    isMobile,
+  }) => {
+    test.skip(!isMobile, 'Mobile-only layout & overflow regression test');
+
+    const assertNoHorizontalOverflow = async (label: string) => {
+      const metrics = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+      }));
+      expect(metrics.scrollWidth, `${label}: scrollWidth should not exceed innerWidth`).toBeLessThanOrEqual(
+        metrics.innerWidth,
+      );
+    };
+
+    const assertInsideViewport = async (locator: ReturnType<typeof page.locator>, label: string) => {
+      await expect(locator, `${label} should be visible`).toBeVisible();
+      const [box, viewportWidth] = await Promise.all([
+        locator.boundingBox(),
+        page.evaluate(() => window.innerWidth),
+      ]);
+      expect(box, `${label} should have a bounding box`).not.toBeNull();
+      if (box) {
+        expect(box.x, `${label} should not start off-screen left`).toBeGreaterThanOrEqual(0);
+        expect(box.x + box.width, `${label} should stay within viewport width`).toBeLessThanOrEqual(
+          viewportWidth + 1,
+        );
+      }
+    };
+
+    await page.goto('/');
+    await expect(page.getByRole('heading', { name: 'Meta Platforms Inc' })).toBeVisible();
+    await assertNoHorizontalOverflow('initial 1D market view');
+    await assertInsideViewport(page.locator('.follow-btn'), 'hero Follow button on META');
+
+    // Search input must be >= 16px on mobile so iOS Safari does not auto-zoom on focus
+    const search = page.getByRole('combobox', { name: 'Search tradables' });
+    const searchFontSize = await search.evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+    expect(searchFontSize).toBeGreaterThanOrEqual(16);
+
+    // Chart scrubbing at far-left and far-right edges must not widen the viewport
+    const svg = page.locator('svg.chart-svg');
+    const svgBox = await svg.boundingBox();
+    expect(svgBox).not.toBeNull();
+    if (svgBox) {
+      await page.mouse.move(svgBox.x + svgBox.width * 0.95, svgBox.y + svgBox.height * 0.45);
+      await expect(page.getByTestId('chart-tooltip')).toBeVisible();
+      await assertNoHorizontalOverflow('chart tooltip far right');
+      await assertInsideViewport(page.getByTestId('chart-tooltip'), 'chart tooltip far right');
+
+      await page.mouse.move(svgBox.x + svgBox.width * 0.05, svgBox.y + svgBox.height * 0.45);
+      await assertNoHorizontalOverflow('chart tooltip far left');
+      await assertInsideViewport(page.getByTestId('chart-tooltip'), 'chart tooltip far left');
+    }
+
+    // Search dropdown + Follow button stay inside viewport, Escape closes cleanly, and selecting a stock keeps hero Follow visible
+    await search.click();
+    await search.fill('TSLA');
+    const results = page.getByTestId('search-results');
+    await expect(results).toBeVisible();
+    await assertNoHorizontalOverflow('search dropdown open');
+    await assertInsideViewport(results.getByRole('button', { name: 'Follow TSLA' }), 'search Follow TSLA');
+
+    // Pressing Escape on <input type="search"> closes dropdown without reopening
+    await search.press('Escape');
+    await expect(results).toBeHidden();
+
+    // Reopen, clear via Clear search button, search again and select TSLA
+    await search.click();
+    await page.getByRole('button', { name: 'Clear search' }).click();
+    await expect(search).toHaveValue('');
+    await search.fill('TSLA');
+    await results.getByText('Tesla Inc').click();
+    await expect(page.getByRole('heading', { name: 'Tesla Inc' })).toBeVisible();
+    await assertNoHorizontalOverflow('after selecting TSLA from search');
+    await assertInsideViewport(page.locator('.follow-btn'), 'hero Follow button on TSLA');
+
+    // Multi-day range + high-price crypto view
+    await page.getByRole('tab', { name: '1Y' }).click();
+    await assertNoHorizontalOverflow('1Y market view');
+    await page.goto('/#/asset/BTC-USD');
+    await expect(page.getByRole('heading', { name: 'Bitcoin USD' })).toBeVisible();
+    await assertNoHorizontalOverflow('BTC-USD market view');
+
+    // Following & Related views
+    await page.getByRole('button', { name: 'Following' }).last().click();
+    await expect(page.getByTestId('following-list')).toBeVisible();
+    await assertNoHorizontalOverflow('Following tab');
+
+    await page.getByRole('button', { name: 'Related' }).last().click();
+    const relatedList = page.getByTestId('related-list');
+    await expect(relatedList).toBeVisible();
+    await assertNoHorizontalOverflow('Related tab');
+    await assertInsideViewport(
+      relatedList.locator('.quick-follow-btn').first(),
+      'Related first quick-follow button',
+    );
+
+    // Settings bottom sheet: zero overflow & >= 16px inputs/selects to prevent iOS auto-zoom
+    await page.getByRole('button', { name: 'Open settings' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    await assertNoHorizontalOverflow('Settings bottom sheet');
+    const workerInputFontSize = await dialog
+      .getByLabel('Cloudflare Worker URL')
+      .evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+    expect(workerInputFontSize).toBeGreaterThanOrEqual(16);
+    const themeSelectFontSize = await dialog
+      .getByLabel('Theme')
+      .evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+    expect(themeSelectFontSize).toBeGreaterThanOrEqual(16);
+  });
 });

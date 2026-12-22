@@ -61,6 +61,10 @@ On both `desktop-chromium` and `mobile-chromium`, the suite verifies:
   loading state, extended-only `Regular Only` empty state, rollback `QuotaExceededError` abort, `Undo`
   Worker URL restoration, `localStorage` `SecurityError` in-memory startup, and malformed
   `/#/asset/%25` route recovery.
+- Mobile-only layout & zero-overflow regression coverage: verifies zero horizontal scroll across 1D
+  market, far-left/far-right chart scrub tooltips, search dropdown, post-selection hero Follow button,
+  `1Y`, `BTC-USD`, `Following`, `Related`, and Settings bottom sheet, plus `>= 16px` input/select font
+  sizes to prevent iOS Safari auto-zoom.
 - **Zero console errors, zero page errors, zero CSP violations, and zero external network requests**
   occur in default Demo mode.
 

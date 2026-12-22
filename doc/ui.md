@@ -8,17 +8,21 @@ StockTracker 24h adapts the clean, high-contrast visual structure of Google Fina
 - **Desktop (`>= 960px`)**: Centered two-column workspace (`max-width: 1180px`):
   - **Left column (`minmax(0, 1fr)`)**: `HeroQuote`, `PriceChart`, and `StatsGrid`.
   - **Right column (`356px`)**: `WatchlistPanel` card (`Following` and `Related` tabs).
-- **Mobile PWA (`< 960px`)**: Single-column layout with a fixed bottom navigation bar (`Market`,
-  `Following`, `Related`, `Settings`) respecting `env(safe-area-inset-top)` and
-  `env(safe-area-inset-bottom)`.
+- **Mobile PWA (`< 960px`)**: Single-column (`minmax(0, 1fr)`) zero-horizontal-scroll layout with a
+  translucent two-row sticky header (brand + status/actions on row 1, full-width `16px` search bar on
+  row 2 to prevent iOS Safari auto-zoom), 2-column session breakdown tiles, full-width 8-tab range
+  selector, responsive chart viewBox with centered top-docked scrub tooltip, bottom-sheet Settings
+  dialog, and a frosted-glass bottom navigation bar (`Market`, `Following`, `Related`, `Settings`)
+  respecting `env(safe-area-inset-*)` on all four edges.
 
 ## Component contracts
 
 ### Top bar & search (`App.tsx`, `SearchBar.tsx`)
 
 - Brand mark (`24h StockTracker`), live search combobox (`/` keyboard shortcut—disabled inside inputs
-  and while modal dialogs are open—plus `ArrowUp`/`ArrowDown` / `Enter` / `Escape`), data-source
-  status pill, manual refresh button, Light/Dark toggle, and Settings trigger.
+  and while modal dialogs are open—plus `ArrowUp`/`ArrowDown` / `Enter` / `Escape`, clear button, and
+  mobile-friendly `16px` font size with autocorrect/autocapitalize disabled), data-source status pill,
+  manual refresh button, Light/Dark toggle, and Settings trigger using crisp inline SVG icons.
 - When a Cloudflare Worker or live crypto request fails, the status pill flips from green (`Live · Worker`)
   to red (`Worker Error`) or amber (`Worker Degraded`), and a prominent `role="alert"` callout banner
   below the top bar surfaces all active issues simultaneously (so a partial quote warning never hides

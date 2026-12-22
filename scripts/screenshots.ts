@@ -96,13 +96,24 @@ try {
   await dPage.screenshot({ path: join(OUT, '08-desktop-worker-error.png') });
   await dCtx.close();
 
-  // Mobile PWA captures (iPhone 13)
+  // Mobile PWA captures (iPhone 13 — 390x844)
   const mCtx = await browser.newContext({ ...devices['iPhone 13'], locale: 'en-US' });
   const mPage = await mCtx.newPage();
   await mPage.goto(base);
   await mPage.getByRole('heading', { name: 'Meta Platforms Inc' }).waitFor({ timeout: 20_000 });
   await mPage.waitForTimeout(300);
   await mPage.screenshot({ path: join(OUT, '06-mobile-meta-24h.png') });
+
+  // Mobile search dropdown with right-aligned Follow button visible
+  const mSearch = mPage.getByRole('combobox', { name: 'Search tradables' });
+  await mSearch.click();
+  await mSearch.fill('TSLA');
+  await mPage.getByTestId('search-results').waitFor();
+  await mPage.waitForTimeout(200);
+  await mPage.screenshot({ path: join(OUT, '06c-mobile-search.png') });
+  await mPage.getByRole('button', { name: 'Clear search' }).click();
+  await mSearch.press('Escape');
+  await mPage.waitForTimeout(150);
 
   await mPage.getByRole('tab', { name: '1Y' }).click();
   await mPage.waitForTimeout(250);
@@ -113,6 +124,21 @@ try {
   await mPage.getByRole('button', { name: 'Following' }).last().click();
   await mPage.waitForTimeout(250);
   await mPage.screenshot({ path: join(OUT, '07-mobile-watchlist.png') });
+
+  await mPage.getByRole('button', { name: 'Related' }).last().click();
+  await mPage.waitForTimeout(250);
+  await mPage.screenshot({ path: join(OUT, '07b-mobile-related.png') });
+
+  // Mobile dark theme check on Market view
+  await mPage.getByRole('button', { name: 'Market', exact: true }).click();
+  await mPage.getByRole('button', { name: 'Toggle light or dark theme' }).click();
+  await mPage.waitForTimeout(250);
+  await mPage.screenshot({ path: join(OUT, '06d-mobile-meta-dark.png') });
+  await mPage.getByRole('button', { name: 'Toggle light or dark theme' }).click();
+
+  await mPage.getByRole('button', { name: 'Open settings' }).click();
+  await mPage.waitForTimeout(250);
+  await mPage.screenshot({ path: join(OUT, '07c-mobile-settings.png') });
   await mCtx.close();
 
   console.log(`Screenshots written to ${OUT}`);

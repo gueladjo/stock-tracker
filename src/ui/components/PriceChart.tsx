@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatChartTime, formatPercent, formatPrice, formatSignedChange } from '@/domain/format';
 import { alignChartSeriesPoints, isChartSeriesStale } from '@/domain/pricing';
 import {
@@ -32,9 +32,10 @@ interface PriceChartProps {
   onToggleExtendedBands: (next: boolean) => void;
 }
 
-const SVG_W = 760;
+const DESKTOP_SVG_W = 760;
+const MOBILE_SVG_W = 500;
 const SVG_H = 290;
-const PAD_RIGHT = 16;
+const PAD_RIGHT = 14;
 const PAD_TOP = 26;
 const PAD_BOTTOM = 30;
 const PLOT_H = SVG_H - PAD_TOP - PAD_BOTTOM;
@@ -124,6 +125,22 @@ export function PriceChart({
 }: PriceChartProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const [isCompactViewport, setIsCompactViewport] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(max-width: 640px)').matches
+      : false,
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 640px)');
+    const onChange = (e: MediaQueryListEvent) => setIsCompactViewport(e.matches);
+    setIsCompactViewport(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  const svgW = isCompactViewport ? MOBILE_SVG_W : DESKTOP_SVG_W;
 
   const isStaleSeries = isChartSeriesStale(series, expectedSymbol, activeRange, loading, dataMode);
   const isEquityLike = assetClass === 'equity' || assetClass === 'etf';
@@ -199,7 +216,7 @@ export function PriceChart({
     const ySpan = yMax - yMin;
 
     const padLeft = maxPrice >= 10_000 ? 74 : maxPrice >= 1_000 ? 64 : 58;
-    const plotW = SVG_W - padLeft - PAD_RIGHT;
+    const plotW = svgW - padLeft - PAD_RIGHT;
 
     const toX = (ts: number) => padLeft + ((ts - minTime) / timeSpan) * plotW;
     const toY = (price: number) => PAD_TOP + (1 - (price - yMin) / ySpan) * PLOT_H;
@@ -220,7 +237,7 @@ export function PriceChart({
       }
     }
 
-    const maxXTicks = Math.min(5, visiblePoints.length);
+    const maxXTicks = Math.min(isCompactViewport ? 4 : 5, visiblePoints.length);
     const seenTickIndices = new Set<number>();
     const xTicks: { timestamp: number; x: number }[] = [];
     for (let i = 0; i < maxXTicks; i++) {
@@ -265,7 +282,16 @@ export function PriceChart({
       isPositive,
       lastPoint: plotted[plotted.length - 1]!,
     };
-  }, [visiblePoints, activeRange, effectivePrevClose, isEquityLike, showSessionView, showExtendedBands]);
+  }, [
+    visiblePoints,
+    activeRange,
+    effectivePrevClose,
+    isEquityLike,
+    showSessionView,
+    showExtendedBands,
+    svgW,
+    isCompactViewport,
+  ]);
 
   const safeHoverIdx =
     hoverIdx !== null && geometry && hoverIdx >= 0 && hoverIdx < geometry.plotted.length ? hoverIdx : null;
@@ -276,7 +302,7 @@ export function PriceChart({
     if (!svg || !geometry || geometry.plotted.length === 0) return;
     const rect = svg.getBoundingClientRect();
     if (rect.width <= 0) return;
-    const svgX = ((clientX - rect.left) / rect.width) * SVG_W;
+    const svgX = ((clientX - rect.left) / rect.width) * svgW;
     let lo = 0;
     let hi = geometry.plotted.length - 1;
     while (lo < hi) {
@@ -384,9 +410,13 @@ export function PriceChart({
         {inspected && !isStaleSeries && (
           <div
             className="chart-tooltip"
-            style={{
-              left: `${Math.min(82, Math.max(18, (inspected.x / SVG_W) * 100))}%`,
-            }}
+            style={
+              isCompactViewport
+                ? undefined
+                : {
+                    left: `${Math.min(78, Math.max(22, (inspected.x / svgW) * 100))}%`,
+                  }
+            }
             data-testid="chart-tooltip"
           >
             <strong>
@@ -420,7 +450,7 @@ export function PriceChart({
           <svg
             ref={svgRef}
             className="chart-svg"
-            viewBox={`0 0 ${SVG_W} ${SVG_H}`}
+            viewBox={`0 0 ${svgW} ${SVG_H}`}
             role="img"
             aria-label={`${series.symbol} ${activeRange} price chart`}
             onPointerMove={(e) => updateHoverFromClientX(e.clientX)}
@@ -448,19 +478,29 @@ export function PriceChart({
                   height={PLOT_H}
                   className={`chart-band chart-band--${band.session}`}
                 />
-                {band.width >= 48 && (
-                  <text
-                    x={band.x + 6}
-                    y={PAD_TOP + 12}
-                    className={`chart-band-label chart-band-label--${band.session}`}
-                  >
-                    {band.session === 'overnight'
-                      ? 'OVERNIGHT 23/5'
-                      : band.session === 'pre'
-                        ? 'PRE'
-                        : 'AFTER'}
-                  </text>
-                )}
+                {band.width >= (isCompactViewport ? 38 : 48) &&
+                  (() => {
+                    const label =
+                      band.session === 'overnight'
+                        ? 'OVERNIGHT 23/5'
+                        : band.session === 'pre'
+                          ? 'PRE'
+                          : 'AFTER';
+                    const alignEnd = band.session === 'overnight' && band.x + 104 > svgW - PAD_RIGHT;
+                    const labelX = alignEnd
+                      ? Math.min(band.x + band.width - 4, svgW - PAD_RIGHT - 2)
+                      : band.x + 6;
+                    return (
+                      <text
+                        x={labelX}
+                        y={PAD_TOP + 12}
+                        textAnchor={alignEnd ? 'end' : 'start'}
+                        className={`chart-band-label chart-band-label--${band.session}`}
+                      >
+                        {label}
+                      </text>
+                    );
+                  })()}
               </g>
             ))}
 
@@ -469,7 +509,7 @@ export function PriceChart({
               <g key={tick.value}>
                 <line
                   x1={geometry.padLeft}
-                  x2={SVG_W - PAD_RIGHT}
+                  x2={svgW - PAD_RIGHT}
                   y1={tick.y}
                   y2={tick.y}
                   className="chart-grid-line"
@@ -485,13 +525,13 @@ export function PriceChart({
               <g>
                 <line
                   x1={geometry.padLeft}
-                  x2={SVG_W - PAD_RIGHT}
+                  x2={svgW - PAD_RIGHT}
                   y1={geometry.prevCloseY}
                   y2={geometry.prevCloseY}
                   className="chart-prev-close"
                 />
                 <text
-                  x={SVG_W - PAD_RIGHT - 2}
+                  x={svgW - PAD_RIGHT - 2}
                   y={Math.max(PAD_TOP + 14, geometry.prevCloseY - 6)}
                   textAnchor="end"
                   className="chart-prev-close-label"

@@ -3,6 +3,7 @@ import { searchAssets, searchLocalAssets, type SearchResultItem } from '@/data/m
 import { normalizeSymbol } from '@/domain/catalog';
 import { assetClassLabel } from '@/domain/sessions';
 import type { AppSettings, TradableInfo } from '@/domain/types';
+import { CloseIcon, SearchIcon } from './Icons';
 
 interface SearchBarProps {
   settings: AppSettings;
@@ -212,6 +213,7 @@ export function SearchBar({
         choose(target);
       }
     } else if (e.key === 'Escape') {
+      e.preventDefault();
       enterAbortRef.current?.abort();
       enterAbortRef.current = null;
       setHasKeyboardSelection(false);
@@ -226,17 +228,23 @@ export function SearchBar({
     <div className="search-wrap" ref={containerRef}>
       <div className="search-box">
         <span className="search-box__icon" aria-hidden="true">
-          ⌕
+          <SearchIcon size={16} />
         </span>
         <input
           ref={actualInputRef}
           type="search"
           className="search-box__input"
-          placeholder="Search stocks, ETFs, crypto, FX… (press /)"
+          placeholder="Search stocks, ETFs, crypto, FX…"
+          title="Search tradables (press /)"
           aria-label="Search tradables"
           aria-expanded={showDropdown}
           role="combobox"
           aria-autocomplete="list"
+          enterKeyHint="search"
+          autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="off"
+          spellCheck={false}
           value={query}
           onFocus={() => setOpen(true)}
           onChange={(e) => {
@@ -249,6 +257,23 @@ export function SearchBar({
           }}
           onKeyDown={handleKeyDown}
         />
+        {query.length > 0 && (
+          <button
+            type="button"
+            className="search-box__clear"
+            aria-label="Clear search"
+            onClick={() => {
+              enterAbortRef.current?.abort();
+              enterAbortRef.current = null;
+              setQuery('');
+              setActiveIndex(0);
+              setHasKeyboardSelection(false);
+              actualInputRef.current?.focus();
+            }}
+          >
+            <CloseIcon size={14} />
+          </button>
+        )}
       </div>
 
       {showDropdown && (
@@ -269,12 +294,14 @@ export function SearchBar({
                   onClick={() => choose(item)}
                   onMouseEnter={() => setActiveIndex(idx)}
                 >
-                  <span className="search-option__sym">{item.symbol}</span>
+                  <span className="search-option__head">
+                    <span className="search-option__sym">{item.symbol}</span>
+                    <span className={`search-option__tag ${isCustom ? 'search-option__tag--custom' : ''}`}>
+                      {isCustom ? 'Custom ticker' : assetClassLabel(item.assetClass, item.supports24h)}
+                    </span>
+                  </span>
                   <span className="search-option__name">
                     {isCustom ? `Open custom ticker “${item.symbol}”` : item.name}
-                  </span>
-                  <span className={`search-option__tag ${isCustom ? 'search-option__tag--custom' : ''}`}>
-                    {isCustom ? 'Custom ticker' : assetClassLabel(item.assetClass, item.supports24h)}
                   </span>
                 </button>
                 {!isCustom && (

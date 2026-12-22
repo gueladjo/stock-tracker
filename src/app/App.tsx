@@ -9,6 +9,15 @@ import {
 import { isChartSeriesStale } from '@/domain/pricing';
 import type { BackupPayload, ThemeMode, TradableInfo } from '@/domain/types';
 import { HeroQuote } from '@/ui/components/HeroQuote';
+import {
+  CompassIcon,
+  MarketChartIcon,
+  MoonIcon,
+  RefreshIcon,
+  SettingsIcon,
+  StarIcon,
+  SunIcon,
+} from '@/ui/components/Icons';
 import { PriceChart } from '@/ui/components/PriceChart';
 import { SearchBar } from '@/ui/components/SearchBar';
 import { SettingsModal } from '@/ui/components/SettingsModal';
@@ -220,7 +229,7 @@ function TrackerWorkspace() {
               title="Refresh prices"
               onClick={store.refreshNow}
             >
-              ↻
+              <RefreshIcon size={17} />
             </button>
 
             <button
@@ -230,7 +239,7 @@ function TrackerWorkspace() {
               title="Toggle theme"
               onClick={toggleLightDark}
             >
-              {resolveTheme(settings.theme) === 'dark' ? '☀' : '☾'}
+              {resolveTheme(settings.theme) === 'dark' ? <SunIcon size={17} /> : <MoonIcon size={17} />}
             </button>
 
             <button
@@ -240,7 +249,7 @@ function TrackerWorkspace() {
               title="Settings & backup"
               onClick={() => setSettingsOpen(true)}
             >
-              ⚙
+              <SettingsIcon size={17} />
             </button>
           </div>
         </div>
@@ -380,38 +389,41 @@ function TrackerWorkspace() {
         <button
           type="button"
           className={`mobile-nav__item ${mobileTab === 'market' ? 'mobile-nav__item--active' : ''}`}
+          aria-current={mobileTab === 'market' ? 'page' : undefined}
           onClick={() => handleMobileNav('market')}
         >
           <span className="mobile-nav__icon" aria-hidden="true">
-            ◔
+            <MarketChartIcon size={20} />
           </span>
-          <span>Market</span>
+          <span className="mobile-nav__label">Market</span>
         </button>
         <button
           type="button"
           className={`mobile-nav__item ${mobileTab === 'watchlist' ? 'mobile-nav__item--active' : ''}`}
+          aria-current={mobileTab === 'watchlist' ? 'page' : undefined}
           onClick={() => handleMobileNav('watchlist')}
         >
           <span className="mobile-nav__icon" aria-hidden="true">
-            ★
+            <StarIcon size={20} />
           </span>
-          <span>Following</span>
+          <span className="mobile-nav__label">Following</span>
         </button>
         <button
           type="button"
           className={`mobile-nav__item ${mobileTab === 'discover' ? 'mobile-nav__item--active' : ''}`}
+          aria-current={mobileTab === 'discover' ? 'page' : undefined}
           onClick={() => handleMobileNav('discover')}
         >
           <span className="mobile-nav__icon" aria-hidden="true">
-            ◎
+            <CompassIcon size={20} />
           </span>
-          <span>Related</span>
+          <span className="mobile-nav__label">Related</span>
         </button>
         <button type="button" className="mobile-nav__item" onClick={() => setSettingsOpen(true)}>
           <span className="mobile-nav__icon" aria-hidden="true">
-            ⚙
+            <SettingsIcon size={20} />
           </span>
-          <span>Settings</span>
+          <span className="mobile-nav__label">Settings</span>
         </button>
       </nav>
 
