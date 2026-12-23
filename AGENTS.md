@@ -26,18 +26,18 @@ Read this file, then only the `doc/*` file that matches your task.
 
 ## Where things live
 
-| Task                                              | Start here                                                                                                                             |
-| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| Session schedules (23/5 ET, 24/7 crypto, 24/5 FX) | `src/domain/sessions.ts`; contract in [doc/market-data.md](doc/market-data.md#trading-session-model)                                   |
-| Headline 24h price resolution & deltas            | `src/domain/pricing.ts`; rules in [doc/market-data.md](doc/market-data.md#headline-price-resolution)                                   |
-| Price/stat formatting & built-in catalog          | `src/domain/format.ts`, `src/domain/catalog.ts`, `src/domain/types.ts`                                                                 |
-| Providers (Demo, Kraken direct, Worker client)    | `src/data/providers/*.ts`, `src/data/marketService.ts`; [doc/market-data.md](doc/market-data.md)                                       |
-| Cloudflare Worker proxy (Yahoo 24h/overnight)     | `worker/src/index.ts`, `worker/src/yahoo.ts`, `worker/wrangler.toml`; [doc/market-data.md](doc/market-data.md#cloudflare-worker-proxy) |
-| Persistence, cached quotes, JSON backup, rollback | `src/storage/store.ts`, `src/storage/backup.ts`; [doc/storage.md](doc/storage.md)                                                      |
-| App state, routing, PWA updates                   | `src/app/useTrackerStore.ts`, `src/app/App.tsx`, `src/app/update.ts`; [doc/architecture.md](doc/architecture.md)                       |
-| UI components, 24h SVG chart, themes & layout     | `src/ui/components/*.tsx`, `src/ui/styles.css`; [doc/ui.md](doc/ui.md)                                                                 |
-| Build, CSP, PWA manifest & icons                  | `vite.config.ts`, `index.html`, `scripts/make-icons.ts`                                                                                |
-| Tests & screenshot verification                   | `tests/unit/*.test.ts`, `tests/e2e/tracker.spec.ts`, `scripts/screenshots.ts`; [doc/testing.md](doc/testing.md)                        |
+| Task                                                          | Start here                                                                                                                             |
+| ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| Session schedules (23/5 ET, 24/7 crypto, 24/5 FX)             | `src/domain/sessions.ts`; contract in [doc/market-data.md](doc/market-data.md#trading-session-model)                                   |
+| Headline 24h price resolution & deltas                        | `src/domain/pricing.ts`; rules in [doc/market-data.md](doc/market-data.md#headline-price-resolution)                                   |
+| Price/stat formatting & built-in catalog                      | `src/domain/format.ts`, `src/domain/catalog.ts`, `src/domain/types.ts`                                                                 |
+| Providers (Demo, Kraken direct, Worker client)                | `src/data/providers/*.ts`, `src/data/marketService.ts`; [doc/market-data.md](doc/market-data.md)                                       |
+| Cloudflare Worker proxy (Yahoo 24h/overnight)                 | `worker/src/index.ts`, `worker/src/yahoo.ts`, `worker/wrangler.toml`; [doc/market-data.md](doc/market-data.md#cloudflare-worker-proxy) |
+| Persistence, cached quotes, cloud sync, JSON backup, rollback | `src/storage/store.ts`, `src/storage/sync.ts`, `src/storage/backup.ts`; [doc/storage.md](doc/storage.md)                               |
+| App state, routing, PWA updates                               | `src/app/useTrackerStore.ts`, `src/app/App.tsx`, `src/app/update.ts`; [doc/architecture.md](doc/architecture.md)                       |
+| UI components, 24h SVG chart, themes & layout                 | `src/ui/components/*.tsx`, `src/ui/styles.css`; [doc/ui.md](doc/ui.md)                                                                 |
+| Build, CSP, PWA manifest & icons                              | `vite.config.ts`, `index.html`, `scripts/make-icons.ts`                                                                                |
+| Tests & screenshot verification                               | `tests/unit/*.test.ts`, `tests/e2e/tracker.spec.ts`, `scripts/screenshots.ts`; [doc/testing.md](doc/testing.md)                        |
 
 ## Validate
 

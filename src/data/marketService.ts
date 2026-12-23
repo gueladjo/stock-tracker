@@ -19,7 +19,7 @@ import {
 
 export interface DataIssue {
   severity: 'error' | 'warning';
-  source: 'worker' | 'kraken' | 'storage';
+  source: 'worker' | 'kraken' | 'storage' | 'sync';
   code?: WorkerErrorCode;
   title: string;
   message: string;

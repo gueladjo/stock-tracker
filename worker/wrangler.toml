@@ -6,3 +6,9 @@ compatibility_date = "2026-01-01"
 # Comma-separated list of allowed browser origins (GitHub Pages + local dev/preview).
 # If deploying for your own GitHub Pages site, replace https://gueladjo.github.io with your origin.
 ALLOWED_ORIGINS = "https://gueladjo.github.io,http://127.0.0.1:4173,http://localhost:4173,http://127.0.0.1:5173,http://localhost:5173"
+
+# Optional single-user Cloudflare KV namespace for cross-device watchlist/settings sync.
+# Pair with `npx wrangler secret put SYNC_TOKEN`; leave unset if using local browser storage only.
+[[kv_namespaces]]
+binding = "STATE_KV"
+id = "f724099edbad4dab8ba520b4d6427f58"

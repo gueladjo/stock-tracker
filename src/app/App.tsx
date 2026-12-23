@@ -23,7 +23,7 @@ import { SearchBar } from '@/ui/components/SearchBar';
 import { SettingsModal } from '@/ui/components/SettingsModal';
 import { StatsGrid } from '@/ui/components/StatsGrid';
 import { WatchlistPanel, type DiscoverFilter } from '@/ui/components/WatchlistPanel';
-import { useTrackerStore, type MutateActionResult } from './useTrackerStore';
+import { useTrackerStore, type MutateActionResult, type SyncActionResult } from './useTrackerStore';
 
 type MobileTab = 'market' | 'watchlist' | 'discover';
 type WatchlistTab = 'following' | 'related';
@@ -144,6 +144,19 @@ function TrackerWorkspace() {
   const handleRestoreRollback = (): MutateActionResult => syncRouteAfterMutate(store.restoreRollback());
 
   const handleResetAll = (): MutateActionResult => syncRouteAfterMutate(store.resetAll());
+
+  const syncRouteAfterCloudSync = async (promise: Promise<SyncActionResult>): Promise<SyncActionResult> => {
+    const res = await promise;
+    if (res.ok && res.pulled && res.selectedSymbol) {
+      navigate(`/asset/${encodeURIComponent(res.selectedSymbol)}`, { replace: true });
+    }
+    return res;
+  };
+
+  const handleSaveCloudSyncToken = (token: string): Promise<SyncActionResult> =>
+    syncRouteAfterCloudSync(store.saveCloudSyncToken(token));
+
+  const handleSyncNow = (): Promise<SyncActionResult> => syncRouteAfterCloudSync(store.syncNow());
 
   const handleCloseSettings = useCallback(() => {
     setSettingsOpen(false);
@@ -431,11 +444,16 @@ function TrackerWorkspace() {
         open={settingsOpen}
         state={state}
         hasRollback={store.hasRollback}
+        syncToken={store.syncToken}
+        cloudSync={store.cloudSync}
         onClose={handleCloseSettings}
         onUpdateSettings={store.updateSettings}
         onImportBackup={handleImportBackup}
         onRestoreRollback={handleRestoreRollback}
         onResetAll={handleResetAll}
+        onSaveSyncToken={handleSaveCloudSyncToken}
+        onClearSyncToken={store.clearCloudSyncToken}
+        onSyncNow={handleSyncNow}
       />
     </div>
   );

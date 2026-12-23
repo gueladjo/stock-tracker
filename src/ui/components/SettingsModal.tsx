@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { MutateActionResult } from '@/app/useTrackerStore';
+import type { CloudSyncState, MutateActionResult, SyncActionResult } from '@/app/useTrackerStore';
 import { checkWorkerHealth, WorkerRequestError } from '@/data/providers/worker';
 import type {
   AppSettings,
@@ -17,11 +17,16 @@ interface SettingsModalProps {
   open: boolean;
   state: PersistedState;
   hasRollback: boolean;
+  syncToken: string;
+  cloudSync: CloudSyncState;
   onClose: () => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onImportBackup: (payload: BackupPayload) => MutateActionResult;
   onRestoreRollback: () => MutateActionResult;
   onResetAll: () => MutateActionResult;
+  onSaveSyncToken: (rawToken: string) => Promise<SyncActionResult>;
+  onClearSyncToken: () => void;
+  onSyncNow: () => Promise<SyncActionResult>;
 }
 
 const FOCUSABLE_SELECTOR = [
@@ -42,14 +47,28 @@ function getFocusableElements(container: HTMLElement): HTMLElement[] {
 function SettingsModalDialog({
   state,
   hasRollback,
+  syncToken,
+  cloudSync,
   onClose,
   onUpdateSettings,
   onImportBackup,
   onRestoreRollback,
   onResetAll,
+  onSaveSyncToken,
+  onClearSyncToken,
+  onSyncNow,
 }: Omit<SettingsModalProps, 'open'>) {
   const { settings } = state;
   const [workerDraft, setWorkerDraft] = useState(settings.workerUrl);
+  const [tokenDraft, setTokenDraft] = useState(syncToken);
+  const [showToken, setShowToken] = useState(false);
+  const [syncBusy, setSyncBusy] = useState(false);
+  const [syncFeedback, setSyncFeedback] = useState<{
+    tone: 'ok' | 'warn' | 'err';
+    title: string;
+    detail?: string;
+    hint?: string;
+  } | null>(null);
   const [healthStatus, setHealthStatus] = useState<{
     tone: 'ok' | 'warn' | 'err';
     title: string;
@@ -180,10 +199,16 @@ function SettingsModalDialog({
         const sampleText = info.upstreamSample
           ? ` Live quote check OK (${info.upstreamSample.symbol}: ${info.upstreamSample.regularPrice.toFixed(2)}).`
           : '';
+        const syncNote =
+          info.syncConfigured === true
+            ? ' Cloud KV sync is enabled.'
+            : info.syncConfigured === false
+              ? ' Cloud KV sync is not configured on this Worker.'
+              : '';
         setHealthStatus({
           tone: 'ok',
           title: `Connected to ${info.service} v${info.version}`,
-          detail: `Worker and live Yahoo Finance feed are working.${sampleText}`,
+          detail: `Worker and live Yahoo Finance feed are working.${sampleText}${syncNote}`,
         });
       }
     } catch (err) {
@@ -352,6 +377,71 @@ function SettingsModalDialog({
     setBackupMessage({
       ok: true,
       text: `Reset watchlist and settings to defaults${suffix}.`,
+    });
+  };
+
+  const handleSaveSyncToken = async () => {
+    setSyncBusy(true);
+    setSyncFeedback(null);
+    try {
+      const res = await onSaveSyncToken(tokenDraft);
+      if (!mountedRef.current) return;
+      if (res.ok) {
+        setTokenDraft(tokenDraft.trim());
+        setSyncFeedback({
+          tone: 'ok',
+          title: tokenDraft.trim() ? 'Cloud sync connected' : 'Cloud sync disabled',
+          detail: res.message,
+        });
+      } else {
+        setSyncFeedback({
+          tone: 'err',
+          title: 'Could not sync with Cloudflare KV',
+          detail: res.error,
+          hint: res.hint,
+        });
+      }
+    } finally {
+      if (mountedRef.current) {
+        setSyncBusy(false);
+      }
+    }
+  };
+
+  const handleSyncNow = async () => {
+    setSyncBusy(true);
+    setSyncFeedback(null);
+    try {
+      const res = await onSyncNow();
+      if (!mountedRef.current) return;
+      if (res.ok) {
+        setSyncFeedback({
+          tone: 'ok',
+          title: 'Cloud sync complete',
+          detail: res.message,
+        });
+      } else {
+        setSyncFeedback({
+          tone: 'err',
+          title: 'Cloud sync failed',
+          detail: res.error,
+          hint: res.hint,
+        });
+      }
+    } finally {
+      if (mountedRef.current) {
+        setSyncBusy(false);
+      }
+    }
+  };
+
+  const handleClearSyncToken = () => {
+    onClearSyncToken();
+    setTokenDraft('');
+    setSyncFeedback({
+      tone: 'warn',
+      title: 'Cloud sync disabled',
+      detail: 'Token cleared. Your watchlist and settings remain saved locally in this browser.',
     });
   };
 
@@ -544,6 +634,108 @@ function SettingsModalDialog({
           </section>
 
           <section className="settings-section">
+            <h3>Cloud Sync (Cloudflare KV)</h3>
+            <div className="field-group">
+              <label htmlFor="sync-token-input">Sync Token (optional)</label>
+              <div className="inline-row">
+                <input
+                  id="sync-token-input"
+                  type={showToken ? 'text' : 'password'}
+                  className="text-input"
+                  placeholder="Leave blank for local browser storage only"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
+                  value={tokenDraft}
+                  onChange={(e) => setTokenDraft(e.target.value)}
+                />
+                <div className="inline-row__actions">
+                  <button
+                    type="button"
+                    className="secondary-btn"
+                    onClick={() => setShowToken((prev) => !prev)}
+                  >
+                    {showToken ? 'Hide' : 'Show'}
+                  </button>
+                  <button
+                    type="button"
+                    className="primary-btn"
+                    disabled={syncBusy || cloudSync.status === 'syncing'}
+                    onClick={() => void handleSaveSyncToken()}
+                  >
+                    {syncBusy ? 'Syncing…' : tokenDraft.trim() ? 'Save & Sync' : 'Save Token'}
+                  </button>
+                </div>
+              </div>
+              <p className="field-hint">
+                Optional single-user secret synced via your Cloudflare Worker (<code>GET</code>/
+                <code>PUT /api/state</code>). Leave blank to keep everything in local browser storage with
+                zero sync requests. On first connection, your existing watchlist and settings automatically
+                migrate to Cloudflare KV. Tokens are never included in exported JSON backups.
+              </p>
+              {syncToken && (
+                <div className="button-row">
+                  <button
+                    type="button"
+                    className="secondary-btn"
+                    disabled={
+                      syncBusy ||
+                      cloudSync.status === 'syncing' ||
+                      settings.dataMode !== 'worker' ||
+                      !settings.workerUrl
+                    }
+                    onClick={() => void handleSyncNow()}
+                  >
+                    {cloudSync.status === 'syncing' ? 'Syncing…' : 'Sync Now'}
+                  </button>
+                  <button type="button" className="secondary-btn" onClick={handleClearSyncToken}>
+                    Clear Token
+                  </button>
+                </div>
+              )}
+              {syncFeedback ? (
+                <div
+                  className={`diagnostic-box diagnostic-box--${syncFeedback.tone}`}
+                  role={syncFeedback.tone === 'err' ? 'alert' : 'status'}
+                  data-testid="sync-status"
+                >
+                  <strong>{syncFeedback.title}</strong>
+                  {syncFeedback.detail && <p>{syncFeedback.detail}</p>}
+                  {syncFeedback.hint && <p className="diagnostic-box__hint">{syncFeedback.hint}</p>}
+                </div>
+              ) : cloudSync.status === 'error' && cloudSync.error ? (
+                <div className="diagnostic-box diagnostic-box--err" role="alert" data-testid="sync-status">
+                  <strong>{cloudSync.error.title}</strong>
+                  <p>{cloudSync.error.message}</p>
+                  {cloudSync.error.hint && <p className="diagnostic-box__hint">{cloudSync.error.hint}</p>}
+                </div>
+              ) : cloudSync.status === 'synced' ? (
+                <div className="diagnostic-box diagnostic-box--ok" role="status" data-testid="sync-status">
+                  <strong>
+                    Cloud sync active
+                    {cloudSync.lastSyncedAt
+                      ? ` · Last synced ${new Date(cloudSync.lastSyncedAt).toLocaleTimeString()}`
+                      : ''}
+                  </strong>
+                  {cloudSync.detail && <p>{cloudSync.detail}</p>}
+                </div>
+              ) : syncToken ? (
+                <div className="diagnostic-box diagnostic-box--warn" role="status" data-testid="sync-status">
+                  <strong>
+                    {cloudSync.status === 'syncing' ? 'Syncing with Cloudflare KV…' : 'Cloud sync waiting'}
+                  </strong>
+                  {cloudSync.detail && <p>{cloudSync.detail}</p>}
+                </div>
+              ) : (
+                <p className="field-hint" data-testid="sync-status">
+                  Local storage only — no sync token set.
+                </p>
+              )}
+            </div>
+          </section>
+
+          <section className="settings-section">
             <h3>Backup &amp; Recovery</h3>
             <div className="button-row">
               <button type="button" className="secondary-btn" onClick={handleExport}>
@@ -622,11 +814,16 @@ export function SettingsModal(props: SettingsModalProps) {
     <SettingsModalDialog
       state={props.state}
       hasRollback={props.hasRollback}
+      syncToken={props.syncToken}
+      cloudSync={props.cloudSync}
       onClose={props.onClose}
       onUpdateSettings={props.onUpdateSettings}
       onImportBackup={props.onImportBackup}
       onRestoreRollback={props.onRestoreRollback}
       onResetAll={props.onResetAll}
+      onSaveSyncToken={props.onSaveSyncToken}
+      onClearSyncToken={props.onClearSyncToken}
+      onSyncNow={props.onSyncNow}
     />
   );
 }

@@ -1386,4 +1386,174 @@ test.describe('StockTracker 24h production build', () => {
       .evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
     expect(themeSelectFontSize).toBeGreaterThanOrEqual(16);
   });
+
+  test('defaults to zero cloud sync calls without a token, migrates local state on first connection, and restores on a fresh device', async ({
+    page,
+    isMobile,
+  }) => {
+    const workerOrigin = 'https://sync-worker.test';
+    const validToken = 'e2e-sync-token-secret';
+    let remoteKv: { updatedAt: number; state: unknown } | null = null;
+    let stateGetCount = 0;
+    let statePutCount = 0;
+
+    await page.route(`${workerOrigin}/**`, async (route) => {
+      const req = route.request();
+      const url = new URL(req.url());
+      const corsHeaders = {
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Methods': 'GET, PUT, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+        'Content-Type': 'application/json',
+      };
+
+      if (req.method() === 'OPTIONS') {
+        await route.fulfill({ status: 204, headers: corsHeaders });
+        return;
+      }
+
+      if (url.pathname === '/api/quotes') {
+        const syms = (url.searchParams.get('symbols') ?? '').split(',').filter(Boolean);
+        await route.fulfill({
+          status: 200,
+          headers: corsHeaders,
+          body: JSON.stringify({
+            quotes: syms.map((symbol) => ({
+              symbol,
+              name: symbol === 'TSLA' ? 'Tesla Inc' : `${symbol} Corp`,
+              exchange: 'NASDAQ',
+              currency: 'USD',
+              assetClass: 'equity',
+              supports24h: true,
+              regularPrice: 250,
+              regularChange: 2.5,
+              regularChangePercent: 1.01,
+              regularTime: 1_766_005_200_000,
+              previousClose: 247.5,
+            })),
+          }),
+        });
+        return;
+      }
+
+      if (url.pathname === '/api/chart') {
+        const symbol = url.searchParams.get('symbol') ?? 'META';
+        const range = url.searchParams.get('range') ?? '1D';
+        await route.fulfill({
+          status: 200,
+          headers: corsHeaders,
+          body: JSON.stringify({
+            symbol,
+            range,
+            currency: 'USD',
+            previousClose: 247.5,
+            assetClass: 'equity',
+            points: [
+              { timestamp: 1_766_001_600_000, price: 248.0, session: 'regular' },
+              { timestamp: 1_766_005_200_000, price: 250.0, session: 'regular' },
+            ],
+          }),
+        });
+        return;
+      }
+
+      if (url.pathname === '/api/state') {
+        const auth = req.headers().authorization ?? '';
+        if (auth !== `Bearer ${validToken}`) {
+          await route.fulfill({
+            status: 401,
+            headers: corsHeaders,
+            body: JSON.stringify({ error: 'Invalid sync token', code: 'UNAUTHORIZED' }),
+          });
+          return;
+        }
+        if (req.method() === 'GET') {
+          stateGetCount += 1;
+          await route.fulfill({
+            status: 200,
+            headers: corsHeaders,
+            body: JSON.stringify(
+              remoteKv
+                ? { exists: true, updatedAt: remoteKv.updatedAt, state: remoteKv.state }
+                : { exists: false, updatedAt: null, state: null },
+            ),
+          });
+          return;
+        }
+        if (req.method() === 'PUT') {
+          statePutCount += 1;
+          const parsed = req.postDataJSON() as { state: unknown };
+          remoteKv = { updatedAt: Date.now(), state: parsed.state };
+          await route.fulfill({
+            status: 200,
+            headers: corsHeaders,
+            body: JSON.stringify({ ok: true, updatedAt: remoteKv.updatedAt }),
+          });
+          return;
+        }
+      }
+
+      await route.fulfill({
+        status: 404,
+        headers: corsHeaders,
+        body: JSON.stringify({ error: 'Not found' }),
+      });
+    });
+
+    // 1. User customizes watchlist locally (follows TSLA) and enables Worker mode WITHOUT a token
+    await page.goto('/');
+    const search = page.getByRole('combobox', { name: 'Search tradables' });
+    await search.fill('TSLA');
+    await page.getByTestId('search-results').getByRole('button', { name: 'Follow TSLA' }).click();
+
+    await page.getByRole('button', { name: 'Open settings' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('Cloudflare Worker URL').fill(workerOrigin);
+    await dialog.getByRole('button', { name: 'Save', exact: true }).first().click();
+
+    // Without a token, zero /api/state calls are made and sensible local-only status is shown
+    await expect(dialog.getByTestId('sync-status')).toContainText('Local storage only');
+    expect(stateGetCount).toBe(0);
+    expect(statePutCount).toBe(0);
+
+    // 2. Submitting an invalid token surfaces HTTP 401 clearly without wiping local state
+    await dialog.getByLabel('Sync Token (optional)').fill('wrong-token');
+    await dialog.getByRole('button', { name: 'Save & Sync' }).click();
+    await expect(dialog.getByTestId('sync-status')).toContainText('401');
+
+    // 3. Submitting the valid token on first connection migrates/uploads existing local watchlist (including TSLA) to KV
+    await dialog.getByLabel('Sync Token (optional)').fill(validToken);
+    await dialog.getByRole('button', { name: 'Save & Sync' }).click();
+    await expect(dialog.getByTestId('sync-status')).toContainText('Initialized Cloudflare KV');
+    expect(statePutCount).toBe(1);
+    const kvSnapshot = remoteKv as {
+      updatedAt: number;
+      state: { watchlist: Array<{ symbol: string }> };
+    } | null;
+    expect(kvSnapshot).not.toBeNull();
+    const syncedSymbols = (kvSnapshot?.state.watchlist ?? []).map((w) => w.symbol);
+    expect(syncedSymbols).toContain('TSLA');
+
+    // 4. Fresh browser storage (simulating a second device) pulls the synced watchlist automatically on connect
+    await dialog.getByRole('button', { name: 'Close settings' }).click();
+    await page.evaluate(() => {
+      window.localStorage.clear();
+    });
+    await page.reload();
+    await expect(page.getByRole('heading', { name: 'Meta Platforms Inc' })).toBeVisible();
+
+    await page.getByRole('button', { name: 'Open settings' }).click();
+    const secondDialog = page.getByRole('dialog');
+    await secondDialog.getByLabel('Cloudflare Worker URL').fill(workerOrigin);
+    await secondDialog.getByRole('button', { name: 'Save', exact: true }).first().click();
+    await secondDialog.getByLabel('Sync Token (optional)').fill(validToken);
+    await secondDialog.getByRole('button', { name: 'Save & Sync' }).click();
+    await expect(secondDialog.getByTestId('sync-status')).toContainText('Loaded');
+    await secondDialog.getByRole('button', { name: 'Close settings' }).click();
+
+    if (isMobile) {
+      await page.getByRole('button', { name: 'Following' }).last().click();
+    }
+    await expect(page.getByTestId('following-list')).toContainText('TSLA');
+  });
 });

@@ -33,9 +33,10 @@ quotes and charts.
      plus sample fallback for non-crypto assets.
   3. **Cloudflare Worker Proxy**: Live Yahoo Finance quotes (including `overnightMarketPrice` / Blue
      Ocean ATS), multi-range charts, and ticker search for all asset classes.
-- **Local persistence & backup**: `localStorage` state with cached last-known quotes for offline
-  PWA startup, cross-tab sync, JSON backup export/import, and one-click rollback before destructive
-  changes.
+- **Local persistence, optional cloud sync & backup**: `localStorage` state with cached last-known
+  quotes for offline PWA startup, cross-tab sync, optional single-user Cloudflare Worker KV sync
+  (token-authenticated with automatic first-connection migration; off by default), JSON backup
+  export/import, and one-click rollback before destructive changes.
 - **Light & Dark themes** (plus System preference) and **US Eastern (ET) / Local** timestamp toggle.
 
 Not implemented in v1 (deliberately; see [doc/ui.md](doc/ui.md#not-implemented-in-v1)): Quarterly
@@ -87,6 +88,10 @@ npx wrangler deploy
 3. Open **Settings** (gear icon) in the app, paste the Worker URL, click **Test**, then **Save**.
 4. Optional: bake the URL into your static GitHub Pages build by creating `.env.local` (see
    [.env.example](.env.example)) with `VITE_WORKER_URL=https://...` before running `npm run deploy`.
+5. Optional cross-device sync (Cloudflare KV): create a KV namespace (`npx wrangler kv namespace create STATE_KV`),
+   bind it as `STATE_KV` in [worker/wrangler.toml](worker/wrangler.toml), set a secret token via
+   `npx wrangler secret put SYNC_TOKEN`, redeploy the Worker, and enter that token under
+   **Settings → Cloud Sync (Cloudflare KV)** on each device. Leave blank to stay strictly local.
 
 See [doc/market-data.md](doc/market-data.md#cloudflare-worker-proxy) for endpoint contracts and
 fallback behavior.

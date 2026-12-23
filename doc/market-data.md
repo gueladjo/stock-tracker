@@ -98,12 +98,14 @@ Massive/Polygon, and Twelve Data REST endpoints) blocks direct browser requests 
 
 ### Worker endpoints
 
-| Route             | Query params                                         | Response                                                                                                            | Cache             |
+| Route             | Query params / Auth                                  | Response                                                                                                            | Cache             |
 | ----------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ----------------- |
-| `GET /api/health` | optional `probe=1`                                   | `{ ok: true, service, version }` (with `probe=1`, adds live `upstreamOk`, `upstreamSample`, or `upstreamDetail`)    | 60s (0s on probe) |
+| `GET /api/health` | optional `probe=1`                                   | `{ ok: true, service, version, syncConfigured }` (with `probe=1`, adds `upstreamOk`, `upstreamSample` / detail)     | 60s (0s on probe) |
 | `GET /api/quotes` | `symbols=META,NVDA,BTC-USD` (max 40)                 | `{ quotes: NormalizedWorkerQuote[] }`, or `502` `{ code: 'UPSTREAM_ERROR', detail }` when all upstream fetches fail | 15s               |
 | `GET /api/chart`  | `symbol=META&range=1D\|5D\|1M\|6M\|YTD\|1Y\|5Y\|MAX` | `NormalizedWorkerChart`, or `404`/`502` structured error JSON                                                       | 20s (`1D`) / 120s |
 | `GET /api/search` | `q=meta`                                             | `{ results: NormalizedSearchItem[] }`, or `502` `{ code: 'UPSTREAM_ERROR', detail }` when Yahoo fails               | 300s              |
+| `GET /api/state`  | `Authorization: Bearer <SYNC_TOKEN>`                 | `{ exists: false, updatedAt: null, state: null }` or `{ exists: true, updatedAt, state }` (`401`/`501` on auth/cfg) | `no-store`        |
+| `PUT /api/state`  | `Authorization: Bearer <SYNC_TOKEN>` + JSON body     | `{ ok: true, updatedAt }` (64 KB max, schema-validated `BackupPayload`; `400`/`401`/`413`/`501` on errors)          | `no-store`        |
 
 ### Upstream Yahoo Finance handling and error diagnostics (`worker/src/yahoo.ts`, `src/data/providers/worker.ts`)
 

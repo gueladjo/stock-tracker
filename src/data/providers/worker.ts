@@ -3,6 +3,7 @@ import { resolveQuote, type RawQuoteInput } from '@/domain/pricing';
 import { classifyTradingSession, computeSessionBands } from '@/domain/sessions';
 import type {
   AssetClass,
+  BackupPayload,
   ChartPoint,
   ChartRange,
   ChartSeries,
@@ -17,6 +18,8 @@ export const WORKER_QUOTES_BATCH_SIZE = 40;
 export type WorkerErrorCode =
   | 'NETWORK_OR_CORS'
   | 'TIMEOUT'
+  | 'UNAUTHORIZED'
+  | 'SYNC_NOT_CONFIGURED'
   | 'CORS_FORBIDDEN'
   | 'NOT_FOUND'
   | 'UPSTREAM_ERROR'
@@ -49,6 +52,7 @@ export interface WorkerHealthResponse {
   ok: boolean;
   service: string;
   version: string;
+  syncConfigured?: boolean;
   upstreamOk?: boolean;
   upstreamSample?: {
     symbol: string;
@@ -59,6 +63,14 @@ export interface WorkerHealthResponse {
     quoteSource?: 'v7' | 'v8';
   };
   upstreamDetail?: string;
+}
+
+export type WorkerStateResponse =
+  { exists: false; updatedAt: null; state: null } | { exists: true; updatedAt: number; state: unknown };
+
+export interface WorkerSaveStateResponse {
+  ok: true;
+  updatedAt: number;
 }
 
 interface WorkerQuotePayload {
@@ -209,6 +221,26 @@ function classifyHttpError(
   const origin = currentOriginHint();
   const detailText = body.detail ? ` (${body.detail})` : '';
 
+  if (status === 401) {
+    return new WorkerRequestError({
+      code: 'UNAUTHORIZED',
+      httpStatus: status,
+      title: 'Cloud sync token rejected (HTTP 401)',
+      message: body.error ?? 'The Cloudflare Worker rejected your sync token.',
+      hint: 'Verify your Sync Token in Settings matches the SYNC_TOKEN secret configured on your Cloudflare Worker.',
+    });
+  }
+
+  if (status === 501 || body.code === 'SYNC_NOT_CONFIGURED') {
+    return new WorkerRequestError({
+      code: 'SYNC_NOT_CONFIGURED',
+      httpStatus: status,
+      title: 'Cloud sync is not configured on this Worker (HTTP 501)',
+      message: body.error ?? 'The Worker does not have STATE_KV and SYNC_TOKEN configured.',
+      hint: 'Bind STATE_KV in worker/wrangler.toml, set SYNC_TOKEN via `npx wrangler secret put SYNC_TOKEN`, and redeploy.',
+    });
+  }
+
   if (status === 403) {
     return new WorkerRequestError({
       code: 'CORS_FORBIDDEN',
@@ -260,6 +292,7 @@ async function fetchWorkerJson<T>(
   fetchFn: typeof fetch,
   timeoutMs = DEFAULT_WORKER_TIMEOUT_MS,
   signal?: AbortSignal,
+  init?: RequestInit,
 ): Promise<T> {
   const controller = new AbortController();
   let timedOut = false;
@@ -279,7 +312,7 @@ async function fetchWorkerJson<T>(
   try {
     let res: Response;
     try {
-      res = await raceWithAbort(fetchFn(url, { signal: controller.signal }), controller.signal);
+      res = await raceWithAbort(fetchFn(url, { ...init, signal: controller.signal }), controller.signal);
     } catch (err) {
       if (signal?.aborted && !timedOut) {
         throw err;
@@ -379,10 +412,79 @@ export async function checkWorkerHealth(
     ok: true,
     service: typeof data.service === 'string' ? data.service : 'stock-tracker-24h-proxy',
     version: typeof data.version === 'string' ? data.version : 'unknown',
+    syncConfigured: typeof data.syncConfigured === 'boolean' ? data.syncConfigured : undefined,
     upstreamOk: typeof data.upstreamOk === 'boolean' ? data.upstreamOk : undefined,
     upstreamSample: data.upstreamSample,
     upstreamDetail: typeof data.upstreamDetail === 'string' ? data.upstreamDetail : undefined,
   };
+}
+
+export async function fetchWorkerState(
+  workerUrl: string,
+  syncToken: string,
+  fetchFn: typeof fetch = fetch,
+  timeoutMs = DEFAULT_WORKER_TIMEOUT_MS,
+  signal?: AbortSignal,
+): Promise<WorkerStateResponse> {
+  const base = cleanBaseUrl(workerUrl);
+  const body = await fetchWorkerJson<{
+    exists?: unknown;
+    updatedAt?: unknown;
+    state?: unknown;
+  }>(`${base}/api/state`, 'cloud sync endpoint', fetchFn, timeoutMs, signal, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${syncToken}`,
+    },
+  });
+
+  if (body.exists === false) {
+    return { exists: false, updatedAt: null, state: null };
+  }
+  if (body.exists === true && typeof body.updatedAt === 'number' && Number.isFinite(body.updatedAt)) {
+    return { exists: true, updatedAt: body.updatedAt, state: body.state };
+  }
+  throw new WorkerRequestError({
+    code: 'INVALID_RESPONSE',
+    title: 'Malformed cloud sync response',
+    message: 'Worker returned an unexpected payload from `/api/state`.',
+    hint: 'Redeploy the latest `worker/` code with `npx wrangler deploy`.',
+  });
+}
+
+export async function saveWorkerState(
+  workerUrl: string,
+  syncToken: string,
+  payload: BackupPayload,
+  fetchFn: typeof fetch = fetch,
+  timeoutMs = DEFAULT_WORKER_TIMEOUT_MS,
+  signal?: AbortSignal,
+): Promise<WorkerSaveStateResponse> {
+  const base = cleanBaseUrl(workerUrl);
+  const body = await fetchWorkerJson<{ ok?: unknown; updatedAt?: unknown }>(
+    `${base}/api/state`,
+    'cloud sync endpoint',
+    fetchFn,
+    timeoutMs,
+    signal,
+    {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${syncToken}`,
+      },
+      body: JSON.stringify({ state: payload }),
+    },
+  );
+  if (body.ok !== true || typeof body.updatedAt !== 'number' || !Number.isFinite(body.updatedAt)) {
+    throw new WorkerRequestError({
+      code: 'INVALID_RESPONSE',
+      title: 'Malformed cloud sync save response',
+      message: 'Worker did not confirm saving synced state.',
+      hint: 'Redeploy the latest `worker/` code with `npx wrangler deploy`.',
+    });
+  }
+  return { ok: true, updatedAt: body.updatedAt };
 }
 
 export interface WorkerQuotesBatchFailure {

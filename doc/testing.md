@@ -26,13 +26,17 @@ functions so results are deterministic across timezones and offline environments
 - `tests/unit/format-catalog.test.ts` — adaptive decimal formatting, compact numbers, search ranking,
   related peer lookups, and custom ticker fallback.
 - `tests/unit/storage.test.ts` — `localStorage` persistence, corrupted JSON recovery, Worker URL
-  sanitization, watchlist add/dedupe/reorder/remove, JSON backup round-trip, and rollback snapshots.
+  sanitization, watchlist add/dedupe/reorder/remove, JSON backup round-trip, rollback snapshots, and
+  Cloudflare KV sync token persistence & migration/reconciliation state machine (`src/storage/sync.ts`).
 - `tests/unit/providers.test.ts` — deterministic Demo provider (`DEMO_NOW_MS`), Kraken Ticker/OHLC
-  parsing, Worker client parsing, and `marketService` fallback warnings on upstream errors.
+  parsing, Worker client parsing (quotes, charts, and `/api/state` Bearer auth & `401`/`501` errors),
+  and `marketService` fallback warnings on upstream errors.
 - `tests/unit/worker.test.ts` — Cloudflare Worker `handleWorkerRequest()` covering `/api/health`
-  (including direct no-`Origin` checks), CORS origin allowlists, Yahoo `v7` crumb/quote parsing with
-  `overnightMarketPrice` and dividend yield scaling, automatic `v8` chart fallback on crumb failure,
-  upstream network/non-JSON `502` classification, and parameter/symbol validation (`400`/`403`/`405`).
+  (including direct no-`Origin` checks and `syncConfigured`), CORS origin allowlists, Yahoo `v7`
+  crumb/quote parsing with `overnightMarketPrice` and dividend yield scaling, automatic `v8` chart
+  fallback on crumb failure, upstream network/non-JSON `502` classification, token-authenticated
+  `GET`/`PUT /api/state` KV persistence (`200`/`400`/`401`/`413`/`501`), and parameter/symbol
+  validation (`400`/`403`/`405`).
 - `tests/unit/update.test.ts` — Deferred PWA reload trigger (`initPwaUpdates`) firing once on
   `visibilitychange` (`hidden`) after `onNeedReload`.
 
@@ -59,8 +63,9 @@ On both `desktop-chromium` and `mobile-chromium`, the suite verifies:
   precision, verified `"apple"` / unmatched multiword search feedback, live unknown-symbol unavailable
   state (no synthetic demo prices), `Related → Crypto` auto-fetching with loading hints, slow chart
   loading state, extended-only `Regular Only` empty state, rollback `QuotaExceededError` abort, `Undo`
-  Worker URL restoration, `localStorage` `SecurityError` in-memory startup, and malformed
-  `/#/asset/%25` route recovery.
+  Worker URL restoration, `localStorage` `SecurityError` in-memory startup, malformed `/#/asset/%25`
+  route recovery, and Cloudflare KV cloud sync (zero `/api/state` calls without a token, HTTP `401`
+  rejection, first-connection local watchlist migration, and fresh-device restore).
 - Mobile-only layout & zero-overflow regression coverage: verifies zero horizontal scroll across 1D
   market, far-left/far-right chart scrub tooltips, search dropdown, post-selection hero Follow button,
   `1Y`, `BTC-USD`, `Following`, `Related`, and Settings bottom sheet, plus `>= 16px` input/select font

@@ -1212,4 +1212,174 @@ describe('Cloudflare Worker proxy', () => {
     const bodyCached = (await resCached.json()) as { points: Array<{ price: number }> };
     expect(bodyCached.points[bodyCached.points.length - 1]?.price).toBe(93.25);
   });
+
+  it('serves token-authenticated GET/PUT /api/state backed by KV with CORS, validation, and health flag', async () => {
+    const kvMap = new Map<string, string>();
+    const kv = {
+      get: async (k: string) => kvMap.get(k) ?? null,
+      put: async (k: string, v: string) => {
+        kvMap.set(k, v);
+      },
+    };
+    const token = 'test-sync-secret-token-123';
+    const env = {
+      ALLOWED_ORIGINS: 'https://user.github.io',
+      SYNC_TOKEN: token,
+      STATE_KV: kv,
+    };
+
+    // 1. Health reports syncConfigured: true when STATE_KV + SYNC_TOKEN are present, false otherwise
+    const healthConfigured = await handleWorkerRequest(
+      new Request('https://worker.test/api/health', { headers: { Origin: 'https://user.github.io' } }),
+      env,
+    );
+    expect(healthConfigured.status).toBe(200);
+    expect(((await healthConfigured.json()) as { syncConfigured?: boolean }).syncConfigured).toBe(true);
+
+    const healthUnconfigured = await handleWorkerRequest(
+      new Request('https://worker.test/api/health', { headers: { Origin: 'https://user.github.io' } }),
+      { ALLOWED_ORIGINS: 'https://user.github.io' },
+    );
+    expect(((await healthUnconfigured.json()) as { syncConfigured?: boolean }).syncConfigured).toBe(false);
+
+    // 2. Unconfigured Worker returns 501 SYNC_NOT_CONFIGURED
+    const unconfiguredRes = await handleWorkerRequest(
+      new Request('https://worker.test/api/state', {
+        headers: { Origin: 'https://user.github.io', Authorization: `Bearer ${token}` },
+      }),
+      { ALLOWED_ORIGINS: 'https://user.github.io' },
+    );
+    expect(unconfiguredRes.status).toBe(501);
+    expect(((await unconfiguredRes.json()) as { code?: string }).code).toBe('SYNC_NOT_CONFIGURED');
+
+    // 3. Disallowed Origin returns 403 CORS_FORBIDDEN even with valid token; OPTIONS advertises PUT & Authorization
+    const badOrigin = await handleWorkerRequest(
+      new Request('https://worker.test/api/state', {
+        headers: { Origin: 'https://evil.example', Authorization: `Bearer ${token}` },
+      }),
+      env,
+    );
+    expect(badOrigin.status).toBe(403);
+
+    const preflight = await handleWorkerRequest(
+      new Request('https://worker.test/api/state', {
+        method: 'OPTIONS',
+        headers: { Origin: 'https://user.github.io' },
+      }),
+      env,
+    );
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get('Access-Control-Allow-Methods')).toContain('PUT');
+    expect(preflight.headers.get('Access-Control-Allow-Headers')).toContain('Authorization');
+
+    // 4. Missing or wrong token returns 401 UNAUTHORIZED (also for direct no-Origin requests)
+    const noAuth = await handleWorkerRequest(
+      new Request('https://worker.test/api/state', {
+        headers: { Origin: 'https://user.github.io' },
+      }),
+      env,
+    );
+    expect(noAuth.status).toBe(401);
+
+    const wrongAuth = await handleWorkerRequest(
+      new Request('https://worker.test/api/state', {
+        headers: { Origin: 'https://user.github.io', Authorization: 'Bearer wrong-token' },
+      }),
+      env,
+    );
+    expect(wrongAuth.status).toBe(401);
+
+    // 5. First-time GET on empty KV returns 200 { exists: false } (no-store)
+    const emptyGet = await handleWorkerRequest(
+      new Request('https://worker.test/api/state', {
+        headers: { Origin: 'https://user.github.io', Authorization: `Bearer ${token}` },
+      }),
+      env,
+    );
+    expect(emptyGet.status).toBe(200);
+    expect(emptyGet.headers.get('Cache-Control')).toBe('no-store');
+    expect(await emptyGet.json()).toEqual({ exists: false, updatedAt: null, state: null });
+
+    // 6. PUT validates JSON & schema (400) and size limit (413)
+    const invalidPut = await handleWorkerRequest(
+      new Request('https://worker.test/api/state', {
+        method: 'PUT',
+        headers: {
+          Origin: 'https://user.github.io',
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ state: { app: 'other', version: 1 } }),
+      }),
+      env,
+    );
+    expect(invalidPut.status).toBe(400);
+
+    const oversizedPut = await handleWorkerRequest(
+      new Request('https://worker.test/api/state', {
+        method: 'PUT',
+        headers: {
+          Origin: 'https://user.github.io',
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ state: { app: 'stock-tracker', pad: 'x'.repeat(70_000) } }),
+      }),
+      env,
+    );
+    expect(oversizedPut.status).toBe(413);
+
+    // 7. Valid PUT stores state in KV and subsequent GET (including direct no-Origin CLI call) returns it
+    const payload = {
+      app: 'stock-tracker',
+      version: 1,
+      exportedAt: '2026-12-23T15:00:00.000Z',
+      watchlist: [{ symbol: 'TSLA', name: 'Tesla Inc' }],
+      settings: { theme: 'dark', timezoneMode: 'local', refreshSeconds: 60, showExtendedBands: true },
+      selectedSymbol: 'TSLA',
+    };
+    const putRes = await handleWorkerRequest(
+      new Request('https://worker.test/api/state', {
+        method: 'PUT',
+        headers: {
+          Origin: 'https://user.github.io',
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ state: payload }),
+      }),
+      env,
+    );
+    expect(putRes.status).toBe(200);
+    const putBody = (await putRes.json()) as { ok: boolean; updatedAt: number };
+    expect(putBody.ok).toBe(true);
+    expect(typeof putBody.updatedAt).toBe('number');
+
+    const getRes = await handleWorkerRequest(
+      new Request('https://worker.test/api/state', {
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+      env,
+    );
+    expect(getRes.status).toBe(200);
+    expect(getRes.headers.get('Access-Control-Allow-Origin')).toBeNull();
+    const getBody = (await getRes.json()) as {
+      exists: boolean;
+      updatedAt: number;
+      state: typeof payload;
+    };
+    expect(getBody.exists).toBe(true);
+    expect(getBody.updatedAt).toBe(putBody.updatedAt);
+    expect(getBody.state.selectedSymbol).toBe('TSLA');
+
+    // 8. PUT on non-state endpoints is rejected with 405
+    const putQuotes = await handleWorkerRequest(
+      new Request('https://worker.test/api/quotes?symbols=META', {
+        method: 'PUT',
+        headers: { Origin: 'https://user.github.io' },
+      }),
+      env,
+    );
+    expect(putQuotes.status).toBe(405);
+  });
 });

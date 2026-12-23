@@ -2,8 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { loadChart, loadQuotes, searchAssets, searchLocalAssets } from '@/data/marketService';
 import { DEMO_NOW_MS, getDemoChart, getDemoQuote } from '@/data/providers/demo';
 import { fetchKrakenChart, fetchKrakenQuotes } from '@/data/providers/kraken';
-import { checkWorkerHealth, fetchWorkerChart, fetchWorkerQuotes } from '@/data/providers/worker';
-import { defaultSettings } from '@/storage/store';
+import {
+  checkWorkerHealth,
+  fetchWorkerChart,
+  fetchWorkerQuotes,
+  fetchWorkerState,
+  saveWorkerState,
+} from '@/data/providers/worker';
+import { createDefaultState, defaultSettings } from '@/storage/store';
+import { createSyncablePayload } from '@/storage/sync';
 
 function mockJsonResponse(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -565,5 +572,51 @@ describe('market data providers and orchestrator', () => {
       expect(res.issue?.severity).toBe('warning');
       expect(res.issue?.message).toContain('SYM41');
     }
+  });
+
+  it('fetches and saves Worker KV state with Bearer auth and classifies 401/501 errors', async () => {
+    const payload = createSyncablePayload(createDefaultState());
+    let seenAuth = '';
+    let seenPutBody = '';
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+      seenAuth = headers.get('Authorization') ?? '';
+
+      if (url.endsWith('/api/state') && init?.method === 'GET') {
+        if (seenAuth === 'Bearer bad') {
+          return mockJsonResponse({ error: 'Invalid sync token', code: 'UNAUTHORIZED' }, 401);
+        }
+        if (seenAuth === 'Bearer unconfigured') {
+          return mockJsonResponse({ error: 'Not configured', code: 'SYNC_NOT_CONFIGURED' }, 501);
+        }
+        return mockJsonResponse({ exists: false, updatedAt: null, state: null });
+      }
+      if (url.endsWith('/api/state') && init?.method === 'PUT') {
+        seenPutBody = String(init.body ?? '');
+        return mockJsonResponse({ ok: true, updatedAt: 1_766_500_000_000 });
+      }
+      return mockJsonResponse({}, 404);
+    };
+
+    const empty = await fetchWorkerState('https://worker.test/', 'good-token', mockFetch);
+    expect(empty).toEqual({ exists: false, updatedAt: null, state: null });
+    expect(seenAuth).toBe('Bearer good-token');
+
+    const saved = await saveWorkerState('https://worker.test/', 'good-token', payload, mockFetch);
+    expect(saved).toEqual({ ok: true, updatedAt: 1_766_500_000_000 });
+    expect(JSON.parse(seenPutBody)).toEqual({ state: payload });
+
+    await expect(fetchWorkerState('https://worker.test', 'bad', mockFetch)).rejects.toMatchObject({
+      name: 'WorkerRequestError',
+      code: 'UNAUTHORIZED',
+      httpStatus: 401,
+    });
+    await expect(fetchWorkerState('https://worker.test', 'unconfigured', mockFetch)).rejects.toMatchObject({
+      name: 'WorkerRequestError',
+      code: 'SYNC_NOT_CONFIGURED',
+      httpStatus: 501,
+    });
   });
 });

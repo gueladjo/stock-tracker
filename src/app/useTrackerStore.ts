@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { loadChart, loadQuotes, type DataIssue } from '@/data/marketService';
 import { getDemoChart, getDemoQuotes } from '@/data/providers/demo';
 import { isKrakenSupported } from '@/data/providers/kraken';
+import { fetchWorkerState, saveWorkerState, WorkerRequestError } from '@/data/providers/worker';
 import { getRelatedSymbols, isValidSymbol, lookupCatalogItem, normalizeSymbol } from '@/domain/catalog';
 import type {
   AppSettings,
@@ -12,6 +13,7 @@ import type {
   Quote,
   TradableInfo,
 } from '@/domain/types';
+import { parseBackupJson } from '@/storage/backup';
 import {
   addToWatchlist,
   createDefaultState,
@@ -27,8 +29,44 @@ import {
   STORAGE_KEY,
   type BrowserStorageHandle,
 } from '@/storage/store';
+import {
+  clearSyncMeta,
+  computeSyncFingerprint,
+  createSyncablePayload,
+  emptySyncMeta,
+  loadSyncMeta,
+  loadSyncToken,
+  reconcileSyncState,
+  sanitizeSyncToken,
+  saveSyncMeta,
+  saveSyncToken,
+  SYNC_META_KEY,
+  SYNC_TOKEN_KEY,
+  type RemoteStateSnapshot,
+  type SyncMeta,
+} from '@/storage/sync';
 
 const BUILD_WORKER_URL = (import.meta.env.VITE_WORKER_URL as string | undefined) ?? '';
+const SYNC_PUSH_DEBOUNCE_MS = 1200;
+const SYNC_VISIBILITY_COOLDOWN_MS = 30_000;
+
+export type SyncStatusKind = 'disabled' | 'idle' | 'syncing' | 'synced' | 'error';
+
+export interface CloudSyncState {
+  status: SyncStatusKind;
+  lastSyncedAt: number | null;
+  detail?: string;
+  error?: DataIssue;
+}
+
+export type SyncActionResult =
+  | {
+      ok: true;
+      message: string;
+      selectedSymbol?: string;
+      pulled?: boolean;
+    }
+  | { ok: false; error: string; hint?: string };
 
 export type MutateActionResult =
   | {
@@ -54,6 +92,8 @@ export interface TrackerStore {
   lastRefreshedAt: number | null;
   hasRollback: boolean;
   rollbackSavedAt: number | null;
+  syncToken: string;
+  cloudSync: CloudSyncState;
   selectSymbol: (symbol: string) => void;
   setActiveRange: (range: ChartRange) => void;
   followAsset: (info: TradableInfo) => void;
@@ -65,6 +105,30 @@ export interface TrackerStore {
   applyBackup: (payload: BackupPayload) => MutateActionResult;
   restoreRollback: () => MutateActionResult;
   resetAll: () => MutateActionResult;
+  saveCloudSyncToken: (rawToken: string) => Promise<SyncActionResult>;
+  clearCloudSyncToken: () => void;
+  syncNow: () => Promise<SyncActionResult>;
+}
+
+function toSyncIssue(err: unknown): DataIssue {
+  if (err instanceof WorkerRequestError) {
+    return {
+      severity: 'warning',
+      source: 'sync',
+      code: err.code,
+      title: err.title,
+      message: err.message,
+      hint: err.hint,
+    };
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  return {
+    severity: 'warning',
+    source: 'sync',
+    title: 'Cloud sync failed',
+    message: msg,
+    hint: 'Your watchlist remains saved locally in this browser. Open Settings to retry or check your sync token.',
+  };
 }
 
 function emptyChartSeries(range: ChartRange): ChartSeries {
@@ -156,15 +220,66 @@ export function useTrackerStore(routeSymbol?: string, extraSymbols: readonly str
     const snap = loadRollbackSnapshot(storage, BUILD_WORKER_URL);
     return snap ? { savedAt: snap.savedAt } : null;
   });
+  const [syncToken, setSyncToken] = useState<string>(() => loadSyncToken(storage));
+  const initialSyncMeta = useMemo(() => loadSyncMeta(storage), [storage]);
+  const [cloudSync, setCloudSync] = useState<CloudSyncState>(() => {
+    const token = loadSyncToken(storage);
+    if (!token) return { status: 'disabled', lastSyncedAt: null };
+    return {
+      status: 'idle',
+      lastSyncedAt: initialSyncMeta.lastSyncedAt,
+    };
+  });
 
   // Keep refs to current state/settings/cachedQuotes for async effects and synchronous rollback checks
   const stateRef = useRef(state);
+  const syncTokenRef = useRef(syncToken);
+  const syncMetaRef = useRef<SyncMeta>(initialSyncMeta);
   const skipNextPersistRef = useRef(false);
+  const skipNextSyncPushRef = useRef(false);
+  const skipNextAutoSyncRef = useRef(false);
   const prevQuotesModeKeyRef = useRef(modeKey);
   const prevChartModeKeyRef = useRef(modeKey);
+  const syncAbortRef = useRef<AbortController | null>(null);
+  const syncGenRef = useRef(0);
+  const lastSyncCheckAtRef = useRef(0);
+  const syncFingerprint = useMemo(
+    () =>
+      computeSyncFingerprint({
+        watchlist: state.watchlist,
+        selectedSymbol: state.selectedSymbol,
+        settings: {
+          refreshSeconds: state.settings.refreshSeconds,
+          theme: state.settings.theme,
+          showExtendedBands: state.settings.showExtendedBands,
+          timezoneMode: state.settings.timezoneMode,
+        },
+      }),
+    [
+      state.watchlist,
+      state.selectedSymbol,
+      state.settings.refreshSeconds,
+      state.settings.theme,
+      state.settings.showExtendedBands,
+      state.settings.timezoneMode,
+    ],
+  );
+  const prevSyncFingerprintRef = useRef(syncFingerprint);
+
   useEffect(() => {
     stateRef.current = state;
   }, [state]);
+
+  useEffect(() => {
+    syncTokenRef.current = syncToken;
+  }, [syncToken]);
+
+  useEffect(() => {
+    return () => {
+      syncAbortRef.current?.abort();
+      syncAbortRef.current = null;
+    };
+  }, []);
 
   // Persist state on change, retrying without volatile cachedQuotes if browser storage quota is exceeded.
   useEffect(() => {
@@ -182,11 +297,23 @@ export function useTrackerStore(routeSymbol?: string, extraSymbols: readonly str
     const onStorage = (e: StorageEvent) => {
       if (e.key === STORAGE_KEY || e.key === null) {
         skipNextPersistRef.current = true;
+        skipNextSyncPushRef.current = true;
         setState(loadState(storage, BUILD_WORKER_URL));
       }
       if (e.key === ROLLBACK_KEY || e.key === null) {
         const snap = loadRollbackSnapshot(storage, BUILD_WORKER_URL);
         setRollbackMeta(snap ? { savedAt: snap.savedAt } : null);
+      }
+      if (e.key === SYNC_TOKEN_KEY || e.key === null) {
+        const nextToken = loadSyncToken(storage);
+        syncTokenRef.current = nextToken;
+        setSyncToken(nextToken);
+        if (!nextToken) {
+          setCloudSync({ status: 'disabled', lastSyncedAt: null });
+        }
+      }
+      if (e.key === SYNC_META_KEY || e.key === null) {
+        syncMetaRef.current = loadSyncMeta(storage);
       }
     };
     window.addEventListener('storage', onStorage);
@@ -444,6 +571,402 @@ export function useTrackerStore(routeSymbol?: string, extraSymbols: readonly str
     });
   }, [commitDurableState]);
 
+  const updateSyncMeta = useCallback(
+    (next: SyncMeta) => {
+      syncMetaRef.current = next;
+      saveSyncMeta(storage, next);
+    },
+    [storage],
+  );
+
+  const runSyncReconcile = useCallback(
+    async (overrideToken?: string): Promise<SyncActionResult> => {
+      const token = overrideToken !== undefined ? overrideToken : syncTokenRef.current;
+      const current = stateRef.current;
+      if (!token) {
+        setCloudSync({ status: 'disabled', lastSyncedAt: null });
+        return {
+          ok: false,
+          error: 'No sync token configured. Leave blank to stay in local-only mode.',
+        };
+      }
+      if (current.settings.dataMode !== 'worker' || !current.settings.workerUrl) {
+        setCloudSync({
+          status: 'idle',
+          lastSyncedAt: syncMetaRef.current.lastSyncedAt,
+          detail: 'Switch Market Data Source to Cloudflare Worker Proxy to sync.',
+        });
+        return {
+          ok: false,
+          error: 'Cloud sync requires Cloudflare Worker Proxy mode with a configured Worker URL.',
+        };
+      }
+
+      syncAbortRef.current?.abort();
+      const controller = new AbortController();
+      syncAbortRef.current = controller;
+      const gen = ++syncGenRef.current;
+      lastSyncCheckAtRef.current = Date.now();
+      setCloudSync((prev) => ({
+        status: 'syncing',
+        lastSyncedAt: prev.lastSyncedAt,
+        detail: 'Syncing with Cloudflare KV…',
+      }));
+
+      try {
+        const remoteRes = await fetchWorkerState(
+          current.settings.workerUrl,
+          token,
+          fetch,
+          undefined,
+          controller.signal,
+        );
+        if (controller.signal.aborted || syncGenRef.current !== gen) {
+          return { ok: false, error: 'Sync cancelled.' };
+        }
+
+        let remote: RemoteStateSnapshot;
+        if (!remoteRes.exists) {
+          remote = { exists: false, updatedAt: null, payload: null };
+        } else {
+          const parsed = parseBackupJson(JSON.stringify(remoteRes.state), BUILD_WORKER_URL);
+          if (!parsed.ok) {
+            throw new WorkerRequestError({
+              code: 'INVALID_RESPONSE',
+              title: 'Invalid cloud sync data',
+              message: `Remote Cloudflare KV snapshot could not be parsed (${parsed.error}).`,
+              hint: 'Export a local JSON backup or re-save from a healthy device.',
+            });
+          }
+          remote = {
+            exists: true,
+            updatedAt: remoteRes.updatedAt,
+            payload: parsed.payload,
+          };
+        }
+
+        const latestLocal = stateRef.current;
+        const action = reconcileSyncState({
+          localState: latestLocal,
+          remote,
+          meta: syncMetaRef.current,
+          buildWorkerUrl: BUILD_WORKER_URL,
+        });
+
+        if (action.action === 'noop') {
+          updateSyncMeta({
+            ...syncMetaRef.current,
+            lastSyncedAt: action.remoteUpdatedAt,
+            lastSyncedHash: action.fingerprint,
+          });
+          const message = 'Cloud state is already up to date.';
+          setCloudSync({ status: 'synced', lastSyncedAt: action.remoteUpdatedAt, detail: message });
+          return { ok: true, message };
+        }
+
+        if (action.action === 'push') {
+          const saved = await saveWorkerState(
+            latestLocal.settings.workerUrl,
+            token,
+            action.payload,
+            fetch,
+            undefined,
+            controller.signal,
+          );
+          if (controller.signal.aborted || syncGenRef.current !== gen) {
+            return { ok: false, error: 'Sync cancelled.' };
+          }
+          updateSyncMeta({
+            lastSyncedAt: saved.updatedAt,
+            lastSyncedHash: action.fingerprint,
+            localModifiedAt: saved.updatedAt,
+          });
+          const count = action.payload.watchlist.length;
+          const message =
+            action.reason === 'seed-empty-remote'
+              ? `Initialized Cloudflare KV with ${count} watchlist ${count === 1 ? 'item' : 'items'} and your settings.`
+              : `Uploaded ${count} watchlist ${count === 1 ? 'item' : 'items'} to Cloudflare KV.`;
+          setCloudSync({ status: 'synced', lastSyncedAt: saved.updatedAt, detail: message });
+          return { ok: true, message };
+        }
+
+        if (action.action === 'pull') {
+          const willChangeFingerprint =
+            computeSyncFingerprint(action.nextState) !== prevSyncFingerprintRef.current;
+          if (willChangeFingerprint) {
+            skipNextSyncPushRef.current = true;
+          }
+          const committed = commitDurableState(
+            action.nextState,
+            action.saveRollback ? { saveRollbackFrom: latestLocal } : {},
+          );
+          if (!committed.ok) {
+            skipNextSyncPushRef.current = false;
+            throw new Error(committed.error);
+          }
+          updateSyncMeta({
+            lastSyncedAt: action.remoteUpdatedAt,
+            lastSyncedHash: action.fingerprint,
+            localModifiedAt: action.remoteUpdatedAt,
+          });
+          const count = action.nextState.watchlist.length;
+          const message =
+            action.reason === 'fresh-device'
+              ? `Loaded ${count} watchlist ${count === 1 ? 'item' : 'items'} from Cloudflare KV.`
+              : `Updated ${count} watchlist ${count === 1 ? 'item' : 'items'} from Cloudflare KV.`;
+          setCloudSync({ status: 'synced', lastSyncedAt: action.remoteUpdatedAt, detail: message });
+          return {
+            ok: true,
+            message,
+            selectedSymbol: committed.selectedSymbol,
+            pulled: true,
+          };
+        }
+
+        // merge-and-push (first-time connection when both local and remote have custom non-default data)
+        const willChangeFingerprint =
+          computeSyncFingerprint(action.nextState) !== prevSyncFingerprintRef.current;
+        if (willChangeFingerprint) {
+          skipNextSyncPushRef.current = true;
+        }
+        const committed = commitDurableState(action.nextState, { saveRollbackFrom: latestLocal });
+        if (!committed.ok) {
+          skipNextSyncPushRef.current = false;
+          throw new Error(committed.error);
+        }
+        const saved = await saveWorkerState(
+          latestLocal.settings.workerUrl,
+          token,
+          action.payload,
+          fetch,
+          undefined,
+          controller.signal,
+        );
+        if (controller.signal.aborted || syncGenRef.current !== gen) {
+          return { ok: false, error: 'Sync cancelled.' };
+        }
+        updateSyncMeta({
+          lastSyncedAt: saved.updatedAt,
+          lastSyncedHash: action.fingerprint,
+          localModifiedAt: saved.updatedAt,
+        });
+        const count = action.nextState.watchlist.length;
+        const message = `Merged local and cloud watchlists (${count} ${count === 1 ? 'item' : 'items'}) and synced to Cloudflare KV (rollback snapshot saved).`;
+        setCloudSync({ status: 'synced', lastSyncedAt: saved.updatedAt, detail: message });
+        return {
+          ok: true,
+          message,
+          selectedSymbol: committed.selectedSymbol,
+          pulled: true,
+        };
+      } catch (err) {
+        if (controller.signal.aborted || syncGenRef.current !== gen) {
+          return { ok: false, error: 'Sync cancelled.' };
+        }
+        const issue = toSyncIssue(err);
+        setCloudSync((prev) => ({
+          status: 'error',
+          lastSyncedAt: prev.lastSyncedAt,
+          detail: issue.message,
+          error: issue,
+        }));
+        return { ok: false, error: `${issue.title}: ${issue.message}`, hint: issue.hint };
+      } finally {
+        if (syncAbortRef.current === controller) {
+          syncAbortRef.current = null;
+        }
+      }
+    },
+    [commitDurableState, updateSyncMeta],
+  );
+
+  // Initial sync on startup / entering Worker mode when a sync token is configured.
+  useEffect(() => {
+    if (skipNextAutoSyncRef.current) {
+      skipNextAutoSyncRef.current = false;
+      return;
+    }
+    if (!syncToken) {
+      setCloudSync({ status: 'disabled', lastSyncedAt: null });
+      return;
+    }
+    if (state.settings.dataMode !== 'worker' || !state.settings.workerUrl) {
+      setCloudSync((prev) => ({
+        status: 'idle',
+        lastSyncedAt: prev.lastSyncedAt,
+        detail: 'Sync token saved. Switch to Cloudflare Worker Proxy mode to sync.',
+      }));
+      return;
+    }
+    void runSyncReconcile(syncToken);
+  }, [syncToken, state.settings.dataMode, state.settings.workerUrl, runSyncReconcile]);
+
+  // Debounced push to Cloudflare KV when user-editable state changes (ignores cachedQuotes updates).
+  useEffect(() => {
+    if (syncFingerprint === prevSyncFingerprintRef.current) return;
+    prevSyncFingerprintRef.current = syncFingerprint;
+
+    if (skipNextSyncPushRef.current) {
+      skipNextSyncPushRef.current = false;
+      return;
+    }
+
+    if (!syncToken) return;
+
+    const modifiedAt = Date.now();
+    updateSyncMeta({
+      ...syncMetaRef.current,
+      localModifiedAt: modifiedAt,
+    });
+
+    if (state.settings.dataMode !== 'worker' || !state.settings.workerUrl) return;
+    if (syncFingerprint === syncMetaRef.current.lastSyncedHash) return;
+
+    const timer = window.setTimeout(() => {
+      if (!syncTokenRef.current) return;
+      const current = stateRef.current;
+      if (current.settings.dataMode !== 'worker' || !current.settings.workerUrl) return;
+
+      // If this device has never completed an initial reconciliation yet, run full reconcile so we
+      // never blindly overwrite remote state before inspecting KV first.
+      if (syncMetaRef.current.lastSyncedHash === null) {
+        void runSyncReconcile(syncTokenRef.current);
+        return;
+      }
+
+      const payload = createSyncablePayload(current);
+      const fingerprint = computeSyncFingerprint(payload);
+      if (fingerprint === syncMetaRef.current.lastSyncedHash) return;
+
+      syncAbortRef.current?.abort();
+      const controller = new AbortController();
+      syncAbortRef.current = controller;
+      const gen = ++syncGenRef.current;
+      setCloudSync((prev) => ({
+        status: 'syncing',
+        lastSyncedAt: prev.lastSyncedAt,
+        detail: 'Saving changes to Cloudflare KV…',
+      }));
+
+      void saveWorkerState(
+        current.settings.workerUrl,
+        syncTokenRef.current,
+        payload,
+        fetch,
+        undefined,
+        controller.signal,
+      )
+        .then((saved) => {
+          if (controller.signal.aborted || syncGenRef.current !== gen) return;
+          updateSyncMeta({
+            lastSyncedAt: saved.updatedAt,
+            lastSyncedHash: fingerprint,
+            localModifiedAt: saved.updatedAt,
+          });
+          setCloudSync({
+            status: 'synced',
+            lastSyncedAt: saved.updatedAt,
+            detail: `Synced ${payload.watchlist.length} watchlist ${payload.watchlist.length === 1 ? 'item' : 'items'} to Cloudflare KV.`,
+          });
+        })
+        .catch((err) => {
+          if (controller.signal.aborted || syncGenRef.current !== gen) return;
+          const issue = toSyncIssue(err);
+          setCloudSync((prev) => ({
+            status: 'error',
+            lastSyncedAt: prev.lastSyncedAt,
+            detail: issue.message,
+            error: issue,
+          }));
+        })
+        .finally(() => {
+          if (syncAbortRef.current === controller) {
+            syncAbortRef.current = null;
+          }
+        });
+    }, SYNC_PUSH_DEBOUNCE_MS);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    syncFingerprint,
+    syncToken,
+    state.settings.dataMode,
+    state.settings.workerUrl,
+    runSyncReconcile,
+    updateSyncMeta,
+  ]);
+
+  // Re-check Cloudflare KV when returning to a backgrounded tab (throttled) so edits from another
+  // device appear automatically without burning KV read quota.
+  useEffect(() => {
+    if (!syncToken || state.settings.dataMode !== 'worker' || !state.settings.workerUrl) return;
+    const onVisibility = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (Date.now() - lastSyncCheckAtRef.current < SYNC_VISIBILITY_COOLDOWN_MS) return;
+      void runSyncReconcile(syncTokenRef.current);
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [syncToken, state.settings.dataMode, state.settings.workerUrl, runSyncReconcile]);
+
+  const clearCloudSyncToken = useCallback(() => {
+    syncAbortRef.current?.abort();
+    syncAbortRef.current = null;
+    syncGenRef.current += 1;
+    saveSyncToken(storage, '');
+    clearSyncMeta(storage);
+    syncTokenRef.current = '';
+    syncMetaRef.current = emptySyncMeta();
+    setSyncToken('');
+    setCloudSync({ status: 'disabled', lastSyncedAt: null });
+  }, [storage]);
+
+  const saveCloudSyncToken = useCallback(
+    async (rawToken: string): Promise<SyncActionResult> => {
+      const trimmed = rawToken.trim();
+      if (!trimmed) {
+        clearCloudSyncToken();
+        return {
+          ok: true,
+          message: 'Cloud sync disabled. Your watchlist and settings remain in local browser storage.',
+        };
+      }
+      const cleaned = sanitizeSyncToken(trimmed);
+      if (!cleaned) {
+        return {
+          ok: false,
+          error: 'Sync token cannot contain spaces, control characters, or exceed 256 characters.',
+        };
+      }
+      const tokenChanged = cleaned !== syncTokenRef.current;
+      saveSyncToken(storage, cleaned);
+      if (tokenChanged) {
+        clearSyncMeta(storage);
+        syncMetaRef.current = emptySyncMeta();
+      }
+      const current = stateRef.current;
+      const canSyncNow = current.settings.dataMode === 'worker' && Boolean(current.settings.workerUrl);
+      if (tokenChanged && canSyncNow) {
+        skipNextAutoSyncRef.current = true;
+      }
+      syncTokenRef.current = cleaned;
+      setSyncToken(cleaned);
+
+      if (!canSyncNow) {
+        const message = 'Sync token saved. Switch Market Data Source to Cloudflare Worker Proxy to sync.';
+        setCloudSync({ status: 'idle', lastSyncedAt: null, detail: message });
+        return { ok: true, message };
+      }
+
+      return runSyncReconcile(cleaned);
+    },
+    [storage, clearCloudSyncToken, runSyncReconcile],
+  );
+
+  const syncNow = useCallback((): Promise<SyncActionResult> => {
+    return runSyncReconcile(syncTokenRef.current);
+  }, [runSyncReconcile]);
+
   // Synchronously guarantee mode-accurate quotes on mode transitions and first paint without leaking
   // synthetic Demo prices into live Worker mode or stale live cache into Demo mode.
   const resolvedQuotes = useMemo(() => {
@@ -501,10 +1024,13 @@ export function useTrackerStore(routeSymbol?: string, extraSymbols: readonly str
             hint: 'Export a JSON backup in Settings or free site storage in your browser.',
           }
         : null;
-    const raw = [quotesIssue, chartIssue, storageIssue].filter((item): item is DataIssue => item !== null);
+    const syncIssue = cloudSync.status === 'error' ? (cloudSync.error ?? null) : null;
+    const raw = [quotesIssue, chartIssue, storageIssue, syncIssue].filter(
+      (item): item is DataIssue => item !== null,
+    );
     // Surface blocking errors before warnings while keeping every active issue visible.
     return raw.sort((a, b) => Number(b.severity === 'error') - Number(a.severity === 'error'));
-  }, [quotesIssue, chartIssue, storagePersistent, storageWriteFailed]);
+  }, [quotesIssue, chartIssue, storagePersistent, storageWriteFailed, cloudSync]);
 
   return {
     state,
@@ -520,6 +1046,8 @@ export function useTrackerStore(routeSymbol?: string, extraSymbols: readonly str
     lastRefreshedAt,
     hasRollback: rollbackMeta !== null,
     rollbackSavedAt: rollbackMeta?.savedAt ?? null,
+    syncToken,
+    cloudSync,
     selectSymbol,
     setActiveRange,
     followAsset,
@@ -531,5 +1059,8 @@ export function useTrackerStore(routeSymbol?: string, extraSymbols: readonly str
     applyBackup,
     restoreRollback,
     resetAll,
+    saveCloudSyncToken,
+    clearCloudSyncToken,
+    syncNow,
   };
 }

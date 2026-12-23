@@ -21,6 +21,19 @@ import {
   type StorageLike,
 } from '@/storage/store';
 import { getDemoQuote } from '@/data/providers/demo';
+import {
+  clearSyncMeta,
+  computeSyncFingerprint,
+  createSyncablePayload,
+  emptySyncMeta,
+  isDefaultSyncState,
+  loadSyncMeta,
+  loadSyncToken,
+  reconcileSyncState,
+  sanitizeSyncToken,
+  saveSyncMeta,
+  saveSyncToken,
+} from '@/storage/sync';
 
 function makeMemoryStorage(): StorageLike {
   const map = new Map<string, string>();
@@ -298,5 +311,163 @@ describe('local persistence and JSON backup', () => {
     expect(loaded.selectedSymbol).toBe('NVDA');
     expect(Object.keys(loaded.cachedQuotes)).toEqual(['NVDA']);
     expect(loaded.cachedQuotes.NVDA?.livePrice).toBe(validQuote.livePrice);
+  });
+
+  it('persists sync token separately from JSON backups and enforces header-safe token sanitization', () => {
+    const storage = makeMemoryStorage();
+    expect(loadSyncToken(storage)).toBe('');
+    expect(sanitizeSyncToken('has spaces')).toBe('');
+    expect(sanitizeSyncToken('line\nbreak')).toBe('');
+    expect(sanitizeSyncToken('  st_sync_validToken-123  ')).toBe('st_sync_validToken-123');
+
+    expect(saveSyncToken(storage, 'st_sync_validToken-123')).toBe(true);
+    expect(loadSyncToken(storage)).toBe('st_sync_validToken-123');
+
+    // Exported backups never leak the sync token
+    const backupText = serializeBackup(createDefaultState());
+    expect(backupText).not.toContain('st_sync_validToken-123');
+
+    // Sync metadata persists & clears cleanly
+    const meta = { lastSyncedAt: 1000, lastSyncedHash: 'fp-1', localModifiedAt: 1000 };
+    expect(saveSyncMeta(storage, meta)).toBe(true);
+    expect(loadSyncMeta(storage)).toEqual(meta);
+    clearSyncMeta(storage);
+    expect(loadSyncMeta(storage)).toEqual(emptySyncMeta());
+
+    expect(saveSyncToken(storage, '')).toBe(true);
+    expect(loadSyncToken(storage)).toBe('');
+  });
+
+  it('handles first-connection migration, fresh-device pull, merge, and steady-state reconciliation cleanly', () => {
+    const workerUrl = 'https://proxy.example.workers.dev';
+    const freshDefault = createDefaultState(workerUrl);
+    expect(isDefaultSyncState(freshDefault, workerUrl)).toBe(true);
+
+    // 1. Primary device with custom watchlist + empty remote KV -> pushes local JSON to seed cloud
+    const primaryLocal = {
+      ...freshDefault,
+      watchlist: [
+        { ...fallbackTradableInfo('TSLA'), addedAt: 10 },
+        { ...fallbackTradableInfo('NVDA'), addedAt: 20 },
+      ],
+      settings: { ...freshDefault.settings, theme: 'dark' as const },
+      selectedSymbol: 'TSLA',
+    };
+    expect(isDefaultSyncState(primaryLocal, workerUrl)).toBe(false);
+
+    const seedAction = reconcileSyncState({
+      localState: primaryLocal,
+      remote: { exists: false, updatedAt: null, payload: null },
+      meta: emptySyncMeta(),
+      buildWorkerUrl: workerUrl,
+    });
+    expect(seedAction.action).toBe('push');
+    if (seedAction.action === 'push') {
+      expect(seedAction.reason).toBe('seed-empty-remote');
+      expect(seedAction.payload.watchlist.map((w) => w.symbol)).toEqual(['TSLA', 'NVDA']);
+    }
+
+    // 2. Fresh second device connecting for the first time -> pulls remote without resurrecting deleted defaults
+    const remotePayload = createSyncablePayload(primaryLocal);
+    const secondDeviceLocal = createDefaultState('https://device-b.workers.dev');
+    const freshPull = reconcileSyncState({
+      localState: secondDeviceLocal,
+      remote: { exists: true, updatedAt: 5000, payload: remotePayload },
+      meta: emptySyncMeta(),
+      buildWorkerUrl: workerUrl,
+    });
+    expect(freshPull.action).toBe('pull');
+    if (freshPull.action === 'pull') {
+      expect(freshPull.reason).toBe('fresh-device');
+      expect(freshPull.saveRollback).toBe(true);
+      expect(freshPull.nextState.watchlist.map((w) => w.symbol)).toEqual(['TSLA', 'NVDA']);
+      expect(freshPull.nextState.settings.theme).toBe('dark');
+      // Device-local workerUrl is preserved (remote cannot hijack Worker host)
+      expect(freshPull.nextState.settings.workerUrl).toBe('https://device-b.workers.dev');
+    }
+
+    // 3. First connection when BOTH local and remote have custom non-default watchlists -> union-merge & push
+    const customDeviceB = {
+      ...secondDeviceLocal,
+      watchlist: [
+        { ...fallbackTradableInfo('NVDA'), addedAt: 30 },
+        { ...fallbackTradableInfo('PLTR'), addedAt: 40 },
+      ],
+      selectedSymbol: 'PLTR',
+    };
+    const mergeAction = reconcileSyncState({
+      localState: customDeviceB,
+      remote: { exists: true, updatedAt: 5000, payload: remotePayload },
+      meta: emptySyncMeta(),
+      buildWorkerUrl: workerUrl,
+    });
+    expect(mergeAction.action).toBe('merge-and-push');
+    if (mergeAction.action === 'merge-and-push') {
+      expect(mergeAction.reason).toBe('first-sync-merge');
+      expect(mergeAction.saveRollback).toBe(true);
+      expect(mergeAction.nextState.watchlist.map((w) => w.symbol)).toEqual(['TSLA', 'NVDA', 'PLTR']);
+      expect(mergeAction.payload.watchlist.map((w) => w.symbol)).toEqual(['TSLA', 'NVDA', 'PLTR']);
+    }
+
+    // 4. Identical fingerprints -> noop
+    const syncedFp = computeSyncFingerprint(primaryLocal);
+    const noopAction = reconcileSyncState({
+      localState: primaryLocal,
+      remote: { exists: true, updatedAt: 5000, payload: remotePayload },
+      meta: { lastSyncedAt: 5000, lastSyncedHash: syncedFp, localModifiedAt: 5000 },
+    });
+    expect(noopAction.action).toBe('noop');
+
+    // 5. Steady-state: only remote changed -> clean pull
+    const remoteEditedPayload = createSyncablePayload({
+      ...primaryLocal,
+      watchlist: addToWatchlist(primaryLocal.watchlist, fallbackTradableInfo('AAPL'), 50),
+    });
+    const remoteOnlyPull = reconcileSyncState({
+      localState: primaryLocal,
+      remote: { exists: true, updatedAt: 6000, payload: remoteEditedPayload },
+      meta: { lastSyncedAt: 5000, lastSyncedHash: syncedFp, localModifiedAt: 5000 },
+    });
+    expect(remoteOnlyPull.action).toBe('pull');
+    if (remoteOnlyPull.action === 'pull') {
+      expect(remoteOnlyPull.reason).toBe('remote-changes');
+      expect(remoteOnlyPull.saveRollback).toBe(false);
+      expect(remoteOnlyPull.nextState.watchlist.map((w) => w.symbol)).toEqual(['TSLA', 'NVDA', 'AAPL']);
+    }
+
+    // 6. Steady-state: only local changed offline -> push local
+    const localEdited = {
+      ...primaryLocal,
+      watchlist: removeFromWatchlist(primaryLocal.watchlist, 'NVDA'),
+    };
+    const localOnlyPush = reconcileSyncState({
+      localState: localEdited,
+      remote: { exists: true, updatedAt: 5000, payload: remotePayload },
+      meta: { lastSyncedAt: 5000, lastSyncedHash: syncedFp, localModifiedAt: 5500 },
+    });
+    expect(localOnlyPush.action).toBe('push');
+    if (localOnlyPush.action === 'push') {
+      expect(localOnlyPush.reason).toBe('local-changes');
+      expect(localOnlyPush.payload.watchlist.map((w) => w.symbol)).toEqual(['TSLA']);
+    }
+
+    // 7. Two-sided offline edit: newer local wins push; newer remote wins pull with rollback
+    const localNewer = reconcileSyncState({
+      localState: localEdited,
+      remote: { exists: true, updatedAt: 6000, payload: remoteEditedPayload },
+      meta: { lastSyncedAt: 5000, lastSyncedHash: syncedFp, localModifiedAt: 7000 },
+    });
+    expect(localNewer.action).toBe('push');
+
+    const remoteNewer = reconcileSyncState({
+      localState: localEdited,
+      remote: { exists: true, updatedAt: 8000, payload: remoteEditedPayload },
+      meta: { lastSyncedAt: 5000, lastSyncedHash: syncedFp, localModifiedAt: 7000 },
+    });
+    expect(remoteNewer.action).toBe('pull');
+    if (remoteNewer.action === 'pull') {
+      expect(remoteNewer.reason).toBe('remote-newer');
+      expect(remoteNewer.saveRollback).toBe(true);
+    }
   });
 });
