@@ -322,23 +322,6 @@ export function WatchlistPanel({
     return getCatalogByAssetClass(discoverFilter, 10);
   }, [discoverFilter, selectedSymbol]);
 
-  const renderSessionTag = (quote: Quote | undefined) => {
-    if (!quote) return null;
-    if (quote.activeSession === 'overnight') {
-      return <span className="mini-session mini-session--overnight">OVN</span>;
-    }
-    if (quote.activeSession === 'pre') {
-      return <span className="mini-session mini-session--ext">PRE</span>;
-    }
-    if (quote.activeSession === 'post') {
-      return <span className="mini-session mini-session--ext">AH</span>;
-    }
-    if (quote.assetClass === 'crypto') {
-      return <span className="mini-session mini-session--crypto">24/7</span>;
-    }
-    return null;
-  };
-
   const renderRowContent = (item: TradableInfo, quote: Quote | undefined, hideQuote = false) => {
     const isUp = (quote?.liveChange ?? 0) >= 0;
     const priceParts = quote
@@ -354,10 +337,7 @@ export function WatchlistPanel({
     return (
       <>
         <div className="ticker-row__info">
-          <div className="ticker-row__sym-line">
-            <span className="ticker-row__sym">{item.symbol}</span>
-            {renderSessionTag(quote)}
-          </div>
+          <span className="ticker-row__sym">{item.symbol}</span>
           <span className="ticker-row__name">{item.name}</span>
         </div>
 

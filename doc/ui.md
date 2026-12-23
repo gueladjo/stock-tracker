@@ -94,11 +94,11 @@ StockTracker 24h adapts the clean, high-contrast visual structure of Google Fina
 
 ### Watchlist & Related card (`WatchlistPanel.tsx`)
 
-- **Price-first row layout (shared across `Following` and `Related`)**: Left column shows bold ticker
-  symbol paired with a compact session badge (`OVN`, `PRE`, `AH`, `24/7`) above the truncated company
-  name; right column stacks the prominent high-contrast tabular 24h price (compact currency prefix for
-  major currencies, code suffix for non-symbol currencies, bare numerals for indices/FX) directly above
-  a compact uniform-width signed percentage pill (`+2.07%` / `-0.90%`).
+- **Price-first row layout (shared across `Following` and `Related`)**: Left column shows the bold
+  ticker symbol above the truncated company name; right column stacks the prominent high-contrast
+  tabular 24h price (compact currency prefix for major currencies, code suffix for non-symbol
+  currencies, bare numerals for indices/FX) directly above a compact uniform-width signed percentage
+  pill (`+2.07%` / `-0.90%`).
 - **`Following` tab**: Displays every followed symbol with live 24h pricing. Whenever 2 or more
   symbols are followed, each row provides a left 6-dot drag grip for smooth pointer-based
   drag-and-drop reordering (also draggable directly from any row with a mouse, and keyboard-sortable

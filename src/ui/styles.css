@@ -1598,13 +1598,6 @@ button {
   gap: 2px;
 }
 
-.ticker-row__sym-line {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
 .ticker-row__sym {
   font-size: 14px;
   font-weight: 700;
@@ -1624,30 +1617,6 @@ button {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.mini-session {
-  font-size: 9.5px;
-  font-weight: 700;
-  padding: 1px 5px;
-  border-radius: 4px;
-  flex-shrink: 0;
-  letter-spacing: 0.03em;
-}
-
-.mini-session--overnight {
-  background: var(--color-overnight-bg);
-  color: var(--color-overnight);
-}
-
-.mini-session--ext {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.mini-session--crypto {
-  background: var(--color-up-bg);
-  color: var(--color-up);
 }
 
 .ticker-row__quote {
