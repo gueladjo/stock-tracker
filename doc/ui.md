@@ -89,6 +89,18 @@ StockTracker 24h adapts the clean, high-contrast visual structure of Google Fina
   disagree. On multi-day ranges, the final point aligns with a fresher same-source `livePrice` and
   both chart color and crosshair hover deltas measure from the period's starting point so headline
   and chart always match.
+- **Compressed closure time axis (`src/domain/timeline.ts`)**: Non-crypto charts collapse market
+  closure gaps (weekends and holidays) rather than drawing long straight-line artifacts across closed
+  hours, while keeping `24/7` crypto and `5Y`/`MAX` linear:
+  - On `1D`, scheduled closed windows (e.g., Fri 8:00 PM → Sun 8:00 PM ET for US 23/5 equities/ETFs,
+    Fri 5:00 PM → Sun 6:00 PM ET for FX/commodities) and multi-day weekday holidays are removed while
+    preserving true proportional duration during open sessions (so stitched weekday `OVERNIGHT 23/5`
+    ticks keep their natural width). Cross-closure `1D` charts render a subtle vertical dashed divider
+    at the closure boundary and include short weekdays (`Fri`, `Sun`) on axis ticks and tooltips.
+  - On `5D`, nightly and weekend/holiday gaps collapse to a single bar width with faint vertical
+    dashed session/closure dividers, and hover tooltips display minute-level timestamps.
+  - On `1M`, `6M`, `YTD`, and `1Y`, weekend/holiday gaps smooth evenly without cluttered vertical
+    dividers.
 - Pointer hover and touch scrub snap to the nearest data point, showing a vertical crosshair and
   clamped floating tooltip (`price · delta · time · session`).
 

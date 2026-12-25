@@ -7,6 +7,7 @@ import {
   searchCatalog,
 } from '@/domain/catalog';
 import {
+  formatChartTime,
   formatCompactNumber,
   formatCompactPriceParts,
   formatDividendYield,
@@ -110,6 +111,14 @@ describe('formatters and catalog', () => {
     expect(formatRangeBaselineDate(dec29PrevYear, '5D', 'et', jan2)).toBe('Dec 29, 2025');
     expect(formatRangeBaselineDate(dec18PrevYear, '1Y', 'et', dec18)).toBe('Dec 18, 2025');
     expect(formatRangeBaselineDate(jan2, 'YTD', 'et', dec18)).toBe('Jan 2, 2026');
+
+    // Cross-weekend 1D weekday option and 5D minute-precision tooltip option
+    const friPost = Date.parse('2026-12-19T00:55:00Z'); // Fri 7:55 PM EST
+    expect(formatChartTime(friPost, '1D', 'et')).toBe('7:55 PM');
+    expect(formatChartTime(friPost, '1D', 'et', { includeWeekday: true })).toContain('Fri');
+    expect(formatChartTime(friPost, '1D', 'et', { includeWeekday: true })).toContain('7:55 PM');
+    expect(formatChartTime(friPost, '5D', 'et')).toContain('Dec 18');
+    expect(formatChartTime(friPost, '5D', 'et', { includeMinutes: true })).toContain('7:55 PM');
   });
 
   it('infers asset classes, filters categories, and ranks catalog searches cleanly', () => {

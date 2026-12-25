@@ -17,7 +17,12 @@ automatically.
 | `index`                   | Mon–Fri 09:30–16:00                                                                                                                                                    | `regular`, `closed`                             |
 
 `computeSessionBands(points)` merges contiguous `1D` chart points sharing the same session into
-`SessionBand[]` for chart background shading.
+`SessionBand[]` for chart background shading. `buildChartTimeline(points, range, assetClass)`
+(`src/domain/timeline.ts`) maps timestamps onto a piecewise-linear compressed X-axis that removes
+scheduled closures (`closed` intervals in `sessions.ts`) and multi-day holiday gaps on `1D` (while
+preserving proportional open-session spacing for stitched overnight ticks), collapses nightly and
+weekend gaps on `5D` with break markers, and smooths weekend/holiday steps on `1M`–`1Y` while keeping
+`24/7` crypto and `5Y`/`MAX` linear.
 
 ## Headline price resolution
 

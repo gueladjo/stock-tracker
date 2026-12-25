@@ -1556,4 +1556,129 @@ test.describe('StockTracker 24h production build', () => {
     }
     await expect(page.getByTestId('following-list')).toContainText('TSLA');
   });
+
+  test('collapses weekend closure gaps on Sunday 1D overnight reopen and 5D charts with subtle closure dividers', async ({
+    page,
+  }) => {
+    const workerOrigin = 'https://mock-worker-closures.example';
+
+    // Friday Dec 18, 2026 4:00 AM -> 7:55 PM EST (15m bars) + Sunday Dec 20 11:20 PM EST overnight reopen
+    const friStart = Date.parse('2026-12-18T09:00:00Z');
+    const friPostEnd = Date.parse('2026-12-19T00:55:00Z');
+    const sunOvn = Date.parse('2026-12-21T04:20:00Z');
+    const monStart = Date.parse('2026-12-21T09:00:00Z');
+    const monEnd = Date.parse('2026-12-22T00:45:00Z');
+
+    const oneDayPoints: Array<{ timestamp: number; price: number }> = [];
+    for (let t = friStart, i = 0; t <= friPostEnd; t += 5 * 60_000, i++) {
+      oneDayPoints.push({ timestamp: t, price: Number((700 + i * 0.065).toFixed(2)) });
+    }
+    oneDayPoints.push({ timestamp: sunOvn, price: 720.5 });
+
+    const fiveDayPoints: Array<{ timestamp: number; price: number }> = [];
+    for (let t = friStart, i = 0; t <= friPostEnd; t += 15 * 60_000, i++) {
+      fiveDayPoints.push({ timestamp: t, price: Number((700 + i * 0.15).toFixed(2)) });
+    }
+    for (let t = monStart, i = 0; t <= monEnd; t += 15 * 60_000, i++) {
+      fiveDayPoints.push({ timestamp: t, price: Number((712 + i * 0.15).toFixed(2)) });
+    }
+
+    await page.route(`${workerOrigin}/**`, async (route) => {
+      const url = new URL(route.request().url());
+      const corsHeaders = {
+        'Access-Control-Allow-Origin': '*',
+        'Content-Type': 'application/json',
+      };
+
+      if (url.pathname === '/api/quotes') {
+        const syms = (url.searchParams.get('symbols') ?? '').split(',').filter(Boolean);
+        await route.fulfill({
+          status: 200,
+          headers: corsHeaders,
+          body: JSON.stringify({
+            quotes: syms.map((symbol) => ({
+              symbol,
+              name: symbol === 'META' ? 'Meta Platforms Inc' : `${symbol} Corp`,
+              exchange: 'NASDAQ',
+              currency: 'USD',
+              assetClass: 'equity',
+              supports24h: true,
+              regularPrice: 712.4,
+              regularTime: Date.parse('2026-12-18T21:00:00Z'),
+              previousClose: 700.0,
+              postMarketPrice: 712.6,
+              postMarketTime: friPostEnd,
+              overnightPrice: 720.5,
+              overnightTime: sunOvn,
+            })),
+          }),
+        });
+        return;
+      }
+
+      if (url.pathname === '/api/chart') {
+        const symbol = url.searchParams.get('symbol') ?? 'META';
+        const range = url.searchParams.get('range') ?? '1D';
+        await route.fulfill({
+          status: 200,
+          headers: corsHeaders,
+          body: JSON.stringify({
+            symbol,
+            range,
+            currency: 'USD',
+            previousClose: 700.0,
+            assetClass: 'equity',
+            points: range === '5D' ? fiveDayPoints : oneDayPoints,
+          }),
+        });
+        return;
+      }
+
+      await route.fulfill({
+        status: 404,
+        headers: corsHeaders,
+        body: JSON.stringify({ error: 'Not found' }),
+      });
+    });
+
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Open settings' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('Cloudflare Worker URL').fill(workerOrigin);
+    await dialog.getByRole('button', { name: 'Save', exact: true }).first().click();
+    await dialog.getByRole('button', { name: 'Close settings' }).click();
+
+    const svg = page.locator('svg.chart-svg');
+    await expect(svg).toBeVisible();
+
+    // 1. Sunday 1D reopen collapses the 48h weekend, shows 1 closure divider near ~82% (not ~24%),
+    // renders the OVERNIGHT 23/5 band cleanly, and labels cross-weekend 1D X-axis ticks with weekdays.
+    const divider1D = svg.getByTestId('chart-closure-divider');
+    await expect(divider1D).toHaveCount(1);
+    const divider1DX = Number(await divider1D.getAttribute('x1'));
+    const viewBox1D = (await svg.getAttribute('viewBox')) ?? '0 0 760 290';
+    const svgWidth = Number(viewBox1D.split(' ')[2]);
+    // With 48h collapsed, Friday takes ~82% of the plot width instead of being crushed into ~24%
+    expect(divider1DX / svgWidth).toBeGreaterThan(0.7);
+    expect(divider1DX / svgWidth).toBeLessThan(0.95);
+    await expect(svg).toContainText('OVERNIGHT 23/5');
+    await expect(svg).toContainText('Fri');
+    await expect(svg).toContainText('Sun');
+
+    // 2. Switching to 5D collapses the 56h Fri->Mon weekend so the closure divider sits centered (~50%)
+    await page.getByRole('tab', { name: '5D' }).click();
+    const divider5D = svg.getByTestId('chart-closure-divider');
+    await expect(divider5D).toHaveCount(1);
+    const divider5DX = Number(await divider5D.getAttribute('x1'));
+    expect(divider5DX / svgWidth).toBeGreaterThan(0.42);
+    expect(divider5DX / svgWidth).toBeLessThan(0.65);
+
+    // Hovering a 5D bar shows minute precision in the floating tooltip (e.g. :15 / :30 / :45 / :00)
+    const box = await svg.boundingBox();
+    expect(box).not.toBeNull();
+    if (box) {
+      await page.mouse.move(box.x + box.width * 0.25, box.y + box.height * 0.5);
+      await expect(page.getByTestId('chart-tooltip')).toContainText(/:\d{2}\s[AP]M/);
+    }
+  });
 });

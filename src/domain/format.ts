@@ -133,12 +133,25 @@ export function formatTimestamp(timestampMs: number, tzMode: TimezoneMode = 'et'
   }).format(new Date(timestampMs));
 }
 
-export function formatChartTime(timestampMs: number, range: ChartRange, tzMode: TimezoneMode = 'et'): string {
+export interface ChartTimeFormatOptions {
+  /** Include short weekday on 1D charts that span a closure boundary (e.g. Fri -> Sun overnight). */
+  includeWeekday?: boolean;
+  /** Include minutes on 5D tooltips so 15-minute bars show exact timestamps. */
+  includeMinutes?: boolean;
+}
+
+export function formatChartTime(
+  timestampMs: number,
+  range: ChartRange,
+  tzMode: TimezoneMode = 'et',
+  options: ChartTimeFormatOptions = {},
+): string {
   if (!isValidDateMs(timestampMs)) return '—';
   const timeZone = tzMode === 'et' ? 'America/New_York' : undefined;
   if (range === '1D') {
     return new Intl.DateTimeFormat('en-US', {
       timeZone,
+      ...(options.includeWeekday ? { weekday: 'short' as const } : {}),
       hour: 'numeric',
       minute: '2-digit',
     }).format(new Date(timestampMs));
@@ -149,6 +162,7 @@ export function formatChartTime(timestampMs: number, range: ChartRange, tzMode: 
       month: 'short',
       day: 'numeric',
       hour: 'numeric',
+      ...(options.includeMinutes ? { minute: '2-digit' as const } : {}),
     }).format(new Date(timestampMs));
   }
   if (range === '5Y' || range === 'MAX') {

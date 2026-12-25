@@ -6,6 +6,7 @@ import {
   sessionShortLabel,
   shouldAttributeTransitionToNextSession,
 } from '@/domain/sessions';
+import { buildChartTimeline } from '@/domain/timeline';
 import {
   CHART_RANGES,
   type AssetClass,
@@ -194,9 +195,7 @@ export function PriceChart({
       return null;
     }
 
-    const minTime = visiblePoints[0]!.timestamp;
-    const maxTime = visiblePoints[visiblePoints.length - 1]!.timestamp;
-    const timeSpan = Math.max(1, maxTime - minTime);
+    const timeline = buildChartTimeline(visiblePoints, activeRange, assetClass);
 
     let minPrice = Infinity;
     let maxPrice = -Infinity;
@@ -218,12 +217,12 @@ export function PriceChart({
     const padLeft = maxPrice >= 10_000 ? 74 : maxPrice >= 1_000 ? 64 : 58;
     const plotW = svgW - padLeft - PAD_RIGHT;
 
-    const toX = (ts: number) => padLeft + ((ts - minTime) / timeSpan) * plotW;
+    const toX = (ts: number) => padLeft + timeline.toNormalized(ts) * plotW;
     const toY = (price: number) => PAD_TOP + (1 - (price - yMin) / ySpan) * PLOT_H;
 
-    const plotted: PlottedPoint[] = visiblePoints.map((point) => ({
+    const plotted: PlottedPoint[] = visiblePoints.map((point, idx) => ({
       point,
-      x: toX(point.timestamp),
+      x: padLeft + (timeline.positions[idx]! / timeline.totalSpan) * plotW,
       y: toY(point.price),
     }));
 
@@ -238,14 +237,39 @@ export function PriceChart({
     }
 
     const maxXTicks = Math.min(isCompactViewport ? 4 : 5, visiblePoints.length);
-    const seenTickIndices = new Set<number>();
+    const minTickGapPx = isCompactViewport ? 56 : 68;
     const xTicks: { timestamp: number; x: number }[] = [];
-    for (let i = 0; i < maxXTicks; i++) {
-      const idx = maxXTicks === 1 ? 0 : Math.round((i / (maxXTicks - 1)) * (visiblePoints.length - 1));
-      if (seenTickIndices.has(idx)) continue;
-      seenTickIndices.add(idx);
-      const pt = visiblePoints[idx]!;
-      xTicks.push({ timestamp: pt.timestamp, x: toX(pt.timestamp) });
+    if (maxXTicks === 1) {
+      xTicks.push({ timestamp: plotted[0]!.point.timestamp, x: plotted[0]!.x });
+    } else if (maxXTicks >= 2) {
+      const first = plotted[0]!;
+      const last = plotted[plotted.length - 1]!;
+      xTicks.push({ timestamp: first.point.timestamp, x: first.x });
+      let lastAcceptedX = first.x;
+      const seenTickIndices = new Set<number>([0, plotted.length - 1]);
+      for (let i = 1; i < maxXTicks - 1; i++) {
+        const targetX = padLeft + (i / (maxXTicks - 1)) * plotW;
+        let lo = 0;
+        let hi = plotted.length - 1;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (plotted[mid]!.x < targetX) lo = mid + 1;
+          else hi = mid;
+        }
+        let best = lo;
+        if (lo > 0 && Math.abs(plotted[lo - 1]!.x - targetX) < Math.abs(plotted[lo]!.x - targetX)) {
+          best = lo - 1;
+        }
+        if (seenTickIndices.has(best)) continue;
+        const candidate = plotted[best]!;
+        if (candidate.x - lastAcceptedX < minTickGapPx || last.x - candidate.x < minTickGapPx) {
+          continue;
+        }
+        seenTickIndices.add(best);
+        lastAcceptedX = candidate.x;
+        xTicks.push({ timestamp: candidate.point.timestamp, x: candidate.x });
+      }
+      xTicks.push({ timestamp: last.point.timestamp, x: last.x });
     }
 
     const prevCloseY =
@@ -267,6 +291,14 @@ export function PriceChart({
             .filter((b) => b.width > 2)
         : [];
 
+    const closureDividers = timeline.breaks
+      .map((brk) => ({
+        x: padLeft + brk.position * plotW,
+        beforeTimestamp: brk.beforeTimestamp,
+        afterTimestamp: brk.afterTimestamp,
+      }))
+      .filter((divider) => divider.x > padLeft + 2 && divider.x < padLeft + plotW - 2);
+
     const firstPrice = activeRange === '1D' ? effectivePrevClose : visiblePoints[0]!.price;
     const lastPrice = visiblePoints[visiblePoints.length - 1]!.price;
     const isPositive = lastPrice >= firstPrice;
@@ -279,12 +311,15 @@ export function PriceChart({
       prevCloseY,
       segments,
       bands,
+      closureDividers,
+      hasClosureBreaks: timeline.breaks.length > 0,
       isPositive,
       lastPoint: plotted[plotted.length - 1]!,
     };
   }, [
     visiblePoints,
     activeRange,
+    assetClass,
     effectivePrevClose,
     isEquityLike,
     showSessionView,
@@ -337,6 +372,8 @@ export function PriceChart({
           pct: ((inspected.point.price - rangeBaselinePrice) / rangeBaselinePrice) * 100,
         }
       : null;
+
+  const include1DWeekday = activeRange === '1D' && Boolean(geometry?.hasClosureBreaks);
 
   return (
     <section className="chart-section" aria-label="Interactive price chart">
@@ -429,7 +466,10 @@ export function PriceChart({
               </span>
             )}
             <span className="chart-tooltip__meta">
-              {formatChartTime(inspected.point.timestamp, activeRange, timezoneMode)}
+              {formatChartTime(inspected.point.timestamp, activeRange, timezoneMode, {
+                includeWeekday: include1DWeekday,
+                includeMinutes: activeRange === '5D',
+              })}
               {showSessionView ? ` · ${sessionShortLabel(inspected.point.session)}` : ''}
             </span>
           </div>
@@ -518,6 +558,19 @@ export function PriceChart({
                   {formatPrice(tick.value, assetClass)}
                 </text>
               </g>
+            ))}
+
+            {/* Collapsed market closure / session break dividers */}
+            {geometry.closureDividers.map((divider, idx) => (
+              <line
+                key={`${divider.beforeTimestamp}-${divider.afterTimestamp}-${idx}`}
+                x1={divider.x}
+                x2={divider.x}
+                y1={PAD_TOP}
+                y2={PAD_TOP + PLOT_H}
+                className="chart-closure-divider"
+                data-testid="chart-closure-divider"
+              />
             ))}
 
             {/* Dotted reference close line */}
@@ -611,7 +664,9 @@ export function PriceChart({
                 textAnchor={idx === 0 ? 'start' : idx === geometry.xTicks.length - 1 ? 'end' : 'middle'}
                 className="chart-axis-text"
               >
-                {formatChartTime(tick.timestamp, activeRange, timezoneMode)}
+                {formatChartTime(tick.timestamp, activeRange, timezoneMode, {
+                  includeWeekday: include1DWeekday,
+                })}
               </text>
             ))}
           </svg>

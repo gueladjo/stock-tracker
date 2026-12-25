@@ -1284,6 +1284,13 @@ button {
   stroke-width: 1;
 }
 
+.chart-closure-divider {
+  stroke: var(--border-strong);
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
+  opacity: 0.85;
+}
+
 .chart-axis-text {
   font-size: 11px;
   fill: var(--text-muted);
